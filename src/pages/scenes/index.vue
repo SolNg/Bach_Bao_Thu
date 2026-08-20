@@ -396,7 +396,7 @@ const removeChildCount = computed(() => {
       @confirm="confirmRemove"
       @cancel="removing = null"
     >
-      Xóa「{{ removing?.name }}」<template v-if="removeChildCount">, và {{ removeChildCount }} địa điểm phụ bên trong</template>。Thao tác này ghi vào tóm tắt mới nhất, xóa tầng có thể hoàn tác.
+      Xóa「{{ removing?.name }}」<template v-if="removeChildCount">, và {{ removeChildCount }} địa điểm phụ bên trong</template>. Thao tác này ghi vào tóm tắt mới nhất, xóa tầng có thể hoàn tác.
     </ConfirmDialog>
   </section>
 </template>

@@ -223,7 +223,7 @@ function applyImport() {
 
     <hr class="bbs-rule" />
 
-    <!-- 当前状态 -->
+    <!-- Trạng thái hiện tại -->
     <div class="bbs-var-blockhead">
       <span class="bbs-var-sub">Trạng thái hiện tại</span>
       <button class="bbs-mini-btn" type="button" :disabled="!hasLeaf" title="Chỉnh sửa thủ công toàn bộ JSON" @click="openEditState">
@@ -234,7 +234,7 @@ function applyImport() {
     <p v-else class="bbs-var-emptyline">Chưa có trạng thái biến số. Khai báo mẫu ban đầu bên dưới, hoặc để AI tự tạo trong cốt truyện (ví dụ: thế lực mới, mục mới).</p>
     <p v-if="hasState && !hasLeaf" class="bbs-modal-hint">Sửa 'Giá trị hiện tại' cần có tóm tắt trước; hiện hiển thị là trạng thái ban đầu.</p>
 
-    <!-- 初始模板与说明 -->
+    <!-- Mẫu ban đầu và mô tả -->
     <div class="bbs-var-blockhead bbs-var-tmplhead">
       <span class="bbs-var-sub">Mẫu ban đầu và mô tả</span>
     </div>
@@ -303,7 +303,7 @@ function applyImport() {
       </button>
     </div>
 
-    <!-- Chỉnh sửa当前Giá trị -->
+    <!-- Chỉnh sửa Giá trị hiện tại -->
     <ModalMask :open="editStateOpen" @close="editStateOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa giá trị biến số hiện tại">
         <header class="bbs-modal-head">
@@ -320,7 +320,7 @@ function applyImport() {
       </div>
     </ModalMask>
 
-    <!-- 导出 -->
+    <!-- Xuất -->
     <ModalMask :open="exportOpen" @close="exportOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Xuất mẫu biến số">
         <header class="bbs-modal-head">
@@ -336,7 +336,7 @@ function applyImport() {
       </div>
     </ModalMask>
 
-    <!-- 导入 -->
+    <!-- Nhập -->
     <ModalMask :open="importOpen" @close="importOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Nhập mẫu biến số">
         <header class="bbs-modal-head">
@@ -378,8 +378,8 @@ function applyImport() {
 </template>
 
 <style scoped>
-/* 不设 height:100% —— 本页是自然文档流,靠 .bbs-body 滚动。
-   钉死高度会让 flex 列把「当前状态」pre(自带 overflow)挤到几乎没高度,什么都看不到。 */
+/* Không đặt height:100% —— trang này là luồng tài liệu tự nhiên, cuộn qua .bbs-body.
+   Cố định chiều cao sẽ khiến cột flex đẩy pre trạng thái hiện tại (có overflow) xuống gần như không có chiều cao, không thấy gì cả. */
 .bbs-page {
   display: flex;
   flex-direction: column;
@@ -390,7 +390,7 @@ function applyImport() {
   gap: 2px;
 }
 
-/* 小节标题行 */
+/* Tiêu đề khối nhỏ */
 .bbs-var-blockhead {
   display: flex;
   align-items: center;
@@ -428,7 +428,7 @@ function applyImport() {
   cursor: default;
 }
 
-/* 当前状态 JSON 视图 */
+/* Chế độ xem JSON trạng thái hiện tại */
 .bbs-json-view {
   margin: 0;
   padding: 12px 14px;
@@ -501,7 +501,7 @@ function applyImport() {
   line-height: 1.55;
   white-space: pre;
 }
-/* 结构 / 源码 模式切换 */
+/* Chuyển chế độ Cấu trúc / Mã nguồn */
 .bbs-jte-fieldhead {
   display: flex;
   align-items: center;

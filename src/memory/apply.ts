@@ -859,7 +859,7 @@ export function parseItemLogText(text: string): { name: string; qty: number }[] 
   for (const raw of String(text ?? '').split('\n')) {
     const line = raw.trim();
     if (!line) continue;
-    const m = line.match(/^(Nhận được|消耗|Tiêu hao|失去|Mất|获得)\s+(.+?)(?:\s+(\d+))?$/);
+    const m = line.match(/^(Nhận được|Tiêu hao|Mất)\s+(.+?)(?:\s+(\d+))?$/);
     if (!m) continue;
     const sign = m[1] === 'Nhận được' ? 1 : -1;
     const name = m[2].trim();

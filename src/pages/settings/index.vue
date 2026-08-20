@@ -847,7 +847,7 @@ function scorePct(score: number): number {
         <div class="bbs-channel-bar">
           <span class="bbs-field-label">Kênh</span>
           <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="addChannel('api')">
-            <Icon name="plus" /> ThêmKênh
+            <Icon name="plus" /> Thêm kênh
           </button>
         </div>
 
