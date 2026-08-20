@@ -1,71 +1,69 @@
-# 柏宝书 · SillyTavern 记忆引擎
+# Bách Bảo Thư · SillyTavern Memory Engine
 
-> 让你的角色真正「记得住」。柏宝书是一个为 SillyTavern 打造的长期记忆扩展——它会一边陪你聊，一边默默把剧情整理成摘要、盘点物品、记住登场人物、梳理来龙去脉，再在恰当的时候把这些记忆悄悄递给 AI。既省 token，又让长篇对话前后连贯、不失忆、不崩人设。
+> Giúp nhân vật của bạn thực sự "nhớ được". Bách Bảo Thư là một extension bộ nhớ dài hạn cho SillyTavern - nó vừa chat cùng bạn, vừa tự động tóm tắt cốt truyện, kiểm kê vật phẩm, ghi nhớ nhân vật, sắp xếp nội dung, rồi chuyển những ký ức này một cách lặng lẽ cho AI vào đúng lúc. Vừa tiết kiệm token, vừa giữ cho đối thoại dài luôn mạch lạc, không bị quên, không phá vỡ nhân vật.
 
-聊得越久，AI 越容易忘事：早期的约定被抛在脑后，物品凭空消失又出现，角色性格漂移，时间线也乱成一团。柏宝书就是为了解决这些烦恼而生的——它把「记忆」这件事从你手里接管过去，全程自动，几乎无需操心。
-
----
-
-## 它能做什么
-
-### 📖 自动摘要，永不失忆
-- **边聊边记**：每当 AI 回复后，柏宝书会自动把这一楼的剧情整理成一段结构化摘要，并在合适的时候把太旧的原文楼层隐藏起来、改用摘要发送。上下文窗口再也不会被灌满，长对话也能一直聊下去。
-- **多层总结**：摘要攒多了会被压缩成「总结」，总结再多还能二次压缩成更上层的概览——就像给剧情建了一套目录，几百楼的故事也能一眼看清脉络。
-- **手动随心调**：想自己动手也没问题。任意楼层单独补摘、勾选多条手动合并、一键把落下的楼层批量补齐，全都支持；每条摘要都能直接编辑、删除。
-- **详细 / 精简两档**：一键切换摘要的详尽程度——要信息全就选详细，想省 token 就选精简。
-
-### 🕰️ 时间线不再错乱
-柏宝书会为每段剧情打上「故事内时间」锚点，让 AI 清楚地知道「现在是什么时候、过了多久」。再也不会出现「昨天的事被当成三年前」或者时间莫名倒流的尴尬。
-
-### 🎒 物品、人物、场景，样样有账本
-除了剧情摘要，柏宝书还会自动维护几本「台账」：
-- **物品**：谁获得了什么、消耗了什么、东西放在哪儿、随身还是寄存，清清楚楚，还带变动日志，绝不重复结算。
-- **角色（NPC）**：登场人物的身份、外貌、性格、当前穿着与状态，谁是核心主演、谁只是路人，自动分级管理——重要角色重点跟踪，龙套不占篇幅。
-- **场景**：去过的地点按「由大到小」的层级组织成一棵地图树，复用命名、避免重复，剧情走到哪、人在哪一目了然。
-- **计划与悬念**：角色立下的约定、埋下的伏笔、未解的谜题，都会被单独记进「悬念簿」，了结了就核销，避免 AI 把办完的事又拿出来说一遍。
-
-### 🔍 向量记忆：需要时才「想起来」
-开启向量记忆后，柏宝书会把历史剧情建成可检索的记忆库。每当续写新剧情时，它会智能判断「这一段可能需要回忆起哪些往事」，多角度检索、精排打分，再把最相关的几段旧记忆悄悄递给 AI 参考。哪怕是三百楼前的一个细节，也能在关键时刻被重新「想起来」。
-
-### 🚚 换对话不丢记忆
-- **带数据创建新对话**：一键把当前剧情的最近正文、历史摘要、物品与计划状态打包，开一个全新对话无缝接着聊——旧记忆随行，还能被向量召回。
-- **从旧版 Horae 迁移**：用过旧插件 Horae 的老用户，可以把旧的摘要、物品、计划一键搬进柏宝书，不动原数据、平滑过渡。
-
-### 🎨 好看又好用的界面
-- 精心设计的多主题界面，自动跟随 SillyTavern 的配色。
-- 多种入口任你挑：屏幕悬浮球（可拖动、可换图标）、顶栏按钮、输入框上方按钮，还有每条楼层下方的小面板。
-- 楼层面板里可查看该楼摘要与数据变动，还能一键把某楼标记为「番外」——被标记的楼层会被记忆系统彻底忽略，适合小剧场、番外篇，取消即恢复。
-- 手机、平板、电脑都适配，操作顺手。
-
-### ⚙️ 想调多细都行
-- **独立副 API**：摘要、总结可以指派专门的模型渠道去跑，不占用、也不干扰你的主对话；不想额外配置，直接跟随主 API 也行。
-- **自定义提示词**：摘要、总结、破限、时间标签等每一套提示词都能自己改，还提供可点击插入的宏。
-- **排除名单**：可以按角色、按世界书整本或按条目名把不需要记忆的内容排除掉，既省 token 又不干扰。
-- **内容清洗**：自动剔除思维链、状态栏等格式块，还能自定义要清洗的标签，让摘要只保留真正的剧情。
-- **失败重试、超时控制、召回参数**……进阶旋钮一应俱全，也都有合理的默认值，新手无需理会。
+Càng chat lâu, AI càng dễ quên: những thỏa thuận ban đầu bị vứt đi, vật phẩm biến mất rồi xuất hiện lại, tính cách nhân vật trôi dạt, timeline cũng rối tung. Bách Bảo Thư ra đời để giải quyết những phiền toái này - nó tiếp quản việc "ghi nhớ" từ tay bạn, hoàn toàn tự động, gần như không cần lo lắng.
 
 ---
 
-## 安装
+## Nó có thể làm gì
 
-在 SillyTavern 的「扩展 → 安装扩展」里填入本仓库地址即可：
+### 📖 Tóm tắt tự động, không bao giờ quên
+- **Chat là nhớ**: Mỗi khi AI trả lời, Bách Bảo Thư sẽ tự động tóm tắt cốt truyện tầng đó thành một đoạn tóm tắt có cấu trúc, và vào lúc thích hợp sẽ ẩn những tầng cũ quá đi, thay bằng tóm tắt gửi đi. Cửa sổ context không còn bị nhồi nhét, cuộc trò chuyện dài vẫn có thể tiếp tục.
+- **Tóm tắt nhiều lớp**: Tóm tắt tích lũy nhiều sẽ được nén thành "tổng hợp", tổng hợp nhiều lại có thể nén lần nữa thành tổng quan cấp cao hơn - như xây một bộ mục lục cho cốt truyện, câu chuyện hàng trăm tầng cũng có thể nhìn thấy ngay dòng chính.
+- **Điều chỉnh thủ công thoải mái**: Muốn tự làm cũng được. Tóm tắt bổ sung riêng cho bất kỳ tầng nào, chọn nhiều tầng để gộp thủ công, bấm một lần để bổ sung hàng loạt cho những tầng bị bỏ sót, tất cả đều hỗ trợ; mỗi tóm tắt đều có thể chỉnh sửa, xóa trực tiếp.
+- **Hai chế độ chi tiết/tiết kiệm**: Chuyển đổi bằng một nút giữa mức độ chi tiết của tóm tắt - muốn đầy đủ thông tin thì chọn chi tiết, muốn tiết kiệm token thì chọn tiết kiệm.
+
+### 🕰️ Timeline không còn hỗn loạn
+Bách Bảo Thư sẽ gắn "mốc thời gian trong câu chuyện" cho mỗi đoạn cốt truyện, giúp AI biết rõ "bây giờ là lúc nào, đã bao lâu rồi". Sẽ không còn cảnh "chuyện của ngày hôm qua bị coi là ba năm trước" hay thời gian tự nhiên quay ngược.
+
+### 🎒 Vật phẩm, nhân vật, cảnh, đều có sổ kế toán
+Ngoài tóm tắt cốt truyện, Bách Bảo Thư còn tự động duy trì một số "sổ":
+- **Vật phẩm**: Ai nhận được gì, tiêu dùng gì, đồ đặt ở đâu, mang theo hay cất giữ, rõ ràng, còn kèm nhật ký thay đổi, không bao giờ tính trùng.
+- **Nhân vật (NPC)**: Nhân vật xuất hiện có danh tính, ngoại hình, tính cách, trang phục và trạng thái hiện tại, ai là diễn viên chính, ai chỉ là vai phụ, tự động phân cấp quản lý - nhân vật quan trọng theo dõi trọng điểm, vai phụ không chiếm dung lượng.
+- **Cảnh**: Địa điểm đã đến được tổ chức theo thứ tự "lớn đến nhỏ" thành cây bản đồ, tái sử dụng tên gọi, tránh trùng lặp, cốt truyện đi đến đâu, người ở đâu một cách rõ ràng.
+- **Kế hoạch & Huyền nhiệm**: Thỏa thuận nhân vật đặt ra, manh mối đã giấu, bí ẩn chưa giải đáp, đều được ghi riêng vào "Sổ huyền nhiệm", xong việc thì xóa, tránh AI nhắc lại chuyện đã xong.
+
+### 🔍 Bộ nhớ vector: Chỉ "nhớ lại" khi cần
+Sau khi bật bộ nhớ vector, Bách Bảo Thư sẽ xây kho lưu trữ có thể tìm kiếm từ cốt truyện cũ. Mỗi khi viết đoạn cốt truyện mới, nó sẽ thông minh đánh giá "đoạn này có thể cần nhớ lại những chuyện cũ nào", tìm kiếm đa góc độ, chấm điểm, rồi chuyển vài đoạn ký ức liên quan nhất lặng lẽ cho AI tham khảo. Dù là chi tiết từ ba trăm tầng trước, cũng có thể được "nhớ lại" vào thời điểm then chốt.
+
+### 🚚 Đổi cuộc trò chuyện không mất ký ức
+- **Mang dữ liệu tạo cuộc trò chuyện mới**: Bấm một lần đóng gói văn bản gần nhất của cốt truyện hiện tại, tóm tắt lịch sử, trạng thái vật phẩm và kế hoạch, mở cuộc trò chuyện hoàn toàn mới mà nối tiếp liền mạch - ký ức cũ đi theo, vẫn có thể được gọi lại bằng vector.
+- **Di chuyển từ Horae phiên bản cũ**: Người dùng đã dùng plugin cũ Horae có thể chuyển tóm tắt, vật phẩm, kế hoạch cũ vào Bách Bảo Thư bằng một lần bấm, không đụng dữ liệu cũ, chuyển đổi trơn tru.
+
+### 🎨 Giao diện đẹp và dễ dùng
+- Giao diện đa chủ đề được thiết kế tỉ mỉ, tự động theo màu sắc SillyTavern.
+- Nhiều lối vào cho bạn chọn: bóng bay trôi nổi trên màn hình (có thể kéo, đổi icon), nút thanh trên, nút trên hộp nhập liệu, còn có bảng nhỏ bên dưới mỗi tầng.
+- Trong bảng tầng có thể xem tóm tắt tầng đó và thay đổi dữ liệu, còn có thể đánh dấu tầng nào đó là "Bên lề" bằng một nút - tầng được đánh dấu sẽ bị hệ thống ký ức hoàn toàn bỏ qua, phù hợp cho tiểu thuyết phụ, phần bên lề, bỏ đánh dấu là khôi phục.
+- Điện thoại, máy tính bảng, máy tính đều thích ứng, thao tác thuận tay.
+
+### ⚙️ Muốn điều chỉnh tỉ mỉ thế nào cũng được
+- **API phụ độc lập**: Tóm tắt, tổng hợp có thể chỉ định kênh model riêng để chạy, không chiếm và không ảnh hưởng cuộc trò chuyện chính của bạn; không muốn cấu hình thêm thì theo API chính cũng được.
+- **Tùy chỉnh prompt**: Mỗi bộ prompt như tóm tắt, tổng hợp, phá giới hạn, nhãn thời gian đều có thể tự sửa, còn cung cấp macro có thể chèn bằng click.
+- **Danh sách loại trừ**: Có thể loại trừ theo nhân vật, theo sách thế giới (cả quyển hoặc từng mục) bằng tên mục những nội dung không cần ghi nhớ, vừa tiết kiệm token lại không gây nhiễu.
+- **Lọc nội dung**: Tự động loại bỏ khối suy nghĩ, khối trạng thái và các block format khác, còn có thể tùy chỉnh nhãn cần lọc, để tóm tắt chỉ giữ lại cốt truyện thực sự.
+- **Thử lại khi thất bại, kiểm soát timeout, tham số gọi lại**... Có đủ các nút tùy chỉnh nâng cao, đều có giá trị mặc định hợp lý, người mới không cần quan tâm.
+
+---
+
+## Cài đặt
+
+Trong SillyTavern vào 「Extensions → Install Extension」nhập địa chỉ repo này vào:
 
 ```
-https://github.com/baibai-git/ST-BaiBai-Book
+https://github.com/SolNg/Bach_Bao_Thu
 ```
 
-安装后进入柏宝书的「设置」页，打开总开关「柏宝书 · 记忆引擎」，按需配置摘要与向量记忆，就能开始使用了。设置会随 SillyTavern 保存在服务器，跨设备、跨局域网自动同步。
+Sau khi cài đặt, vào trang 「Settings」 của Bách Bảo Thư, bật công tắc chính 「Bách Bảo Thư · Memory Engine」, cấu hình tóm tắt và bộ nhớ vector theo nhu cầu là có thể bắt đầu sử dụng. Settings được SillyTavern lưu trên server, đồng bộ tự động qua thiết bị và mạng LAN.
 
 ---
 
-## 小贴士
+## Mẹo nhỏ
 
-- 摘要、总结默认可以直接「跟随主 API」，零配置就能用；想用更省钱或更擅长整理的模型，再去配副渠道即可。
-- 向量记忆是可选项：不开也能正常摘要，开了则能召回更久远的记忆，代价是每回合多一点点延迟。
-- 所有记忆数据都跟着聊天走，删聊天即删记忆，隐私可控。
+- Tóm tắt, tổng hợp mặc định có thể "theo API chính" ngay, cấu hình bằng 0 là dùng được; muốn dùng model tiết kiệm hơn hoặc giỏi tổng hợp hơn thì đi cấu hình kênh phụ.
+- Bộ nhớ vector là tùy chọn: không bật vẫn tóm tắt bình thường, bật thì có thể gọi lại ký ức xa hơn, đánh đổi là mỗi vòng thêm chút độ trễ.
+- Tất cả dữ liệu ký ức đều đi theo cuộc trò chuyện, xóa cuộc trò chuyện là xóa ký ức, quyền riêng tư có thể kiểm soát.
 
 ---
 
-作者：柏柏 · 欢迎反馈与建议。
-</content>
-</invoke>
+Tác giả: Bách Bách ·欢迎反馈与建议。

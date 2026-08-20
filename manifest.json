@@ -3,11 +3,11 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "dist/index.js?ver=0.9.9",
+  "js": "dist/index.js?ver=0.9.9-vi.1",
   "generate_interceptor": "bbs_generateInterceptor",
   "author": "柏柏",
-  "version": "0.9.9",
-  "homePage": "https://github.com/baibai-git/ST-BaiBai-Book",
+  "version": "0.9.9-vi.1",
+  "homePage": "https://github.com/SolNg/Bach_Bao_Thu",
   "auto_update": false,
   "minimum_client_version": "1.12.13"
 }
