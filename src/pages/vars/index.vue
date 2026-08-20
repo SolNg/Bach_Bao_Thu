@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * 自定义Biến số页(MVU 式:一个 JSON 状态树 + Đường dẫn命令)。三块:
- *  ① 当前Trạng thái:AI 在剧情里用命令建/改出来的 JSON(派生,只读展示;可手动Chỉnh sửa整份 → 写回最新叶子)。
- *  ② 初始模板与说明:三层(全局/Nhân vật/聊天)各一份初始结构 + 给 AI 的说明,Gộp作为重放起点。
- *  ③ 导入/导出:分享Biến số结构(模板+说明,不含Giá trị)。
- * Giá trị永远每聊天独立(从各聊天叶子的 varOps 重放);改模板不需摘要,改「当前Giá trị」需要Có摘要(写最新叶子)。
+ * 自定义变量页(MVU 式:一个 JSON 状态树 + 路径命令)。三块:
+ *  ① 当前状态:AI 在剧情里用命令建/改出来的 JSON(派生,只读展示;可手动编辑整份 → 写回最新叶子)。
+ *  ② 初始模板与说明:三层(全局/角色/聊天)各一份初始结构 + 给 AI 的说明,合并作为重放起点。
+ *  ③ 导入/导出:分享变量结构(模板+说明,不含值)。
+ * 值永远每聊天独立(从各聊天叶子的 varOps 重放);改模板不需摘要,改「当前值」需要有摘要(写最新叶子)。
  */
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
@@ -18,13 +18,13 @@ import { toast } from '@/st/toast';
 import { computed, ref, watch } from 'vue';
 
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
-// rev 每次重算派生(含切聊天/切Nhân vật)自增,借它让「是否CóNhân vật」「当前状态」随之刷新
+// rev 每次重算派生(含切聊天/切角色)自增,借它让「是否有角色」「当前状态」随之刷新
 const charAvailable = computed(() => { void derivedMeta.rev; return currentCharKey() !== null; });
 
 const TIER_META: Record<VarTier, { label: string; hint: string }> = {
-  global: { label: 'Toàn cục', hint: 'Mẫu ban đầu chia sẻ cho tất cả nhân vật và cuộc trò chuyện' },
-  char: { label: 'Nhân vật', hint: 'Mẫu ban đầu chia sẻ cho tất cả trò chuyện của nhân vật hiện tại' },
-  chat: { label: 'Trò chuyện', hint: 'Chỉ trò chuyện hiện tại' },
+  global: { label: 'Toàn cục', hint: 'Mọi nhân vật, mọi cuộc trò chuyện dùng chung mẫu khởi tạo' },
+  char: { label: 'Nhân vật', hint: 'Mọi cuộc trò chuyện của nhân vật hiện tại dùng chung mẫu khởi tạo' },
+  chat: { label: 'Cuộc trò chuyện', hint: 'Chỉ áp dụng cho cuộc trò chuyện hiện tại' },
 };
 const TIER_ORDER: VarTier[] = ['global', 'char', 'chat'];
 
@@ -61,7 +61,7 @@ function openEditState() {
 function saveState() {
   const json = parseObj(stateEdit.value);
   if (!json) { stateEditErr.value = 'JSON không hợp lệ hoặc gốc không phải đối tượng {…}'; return; }
-  if (!setVarsRoot(json)) { stateEditErr.value = 'Lưu thất bại: Cần có tóm tắt trước để ghi'; return; }
+  if (!setVarsRoot(json)) { stateEditErr.value = 'Lưu thất bại: cần có tóm tắt trước mới ghi được'; return; }
   refreshInjection();
   editStateOpen.value = false;
 }
@@ -69,7 +69,7 @@ function saveState() {
 /* ============ 初始模板与说明(三层) ============ */
 const defaultEditorTier = (): VarTier => (charAvailable.value ? 'char' : 'chat');
 const editorTier = ref<VarTier>(defaultEditorTier());
-const editorMode = ref<'tree' | 'source'>('tree'); // 结构Chỉnh sửa器(Mặc định)/ 源码
+const editorMode = ref<'tree' | 'source'>('tree'); // 结构编辑器(默认)/ 源码
 const editorTree = ref<Record<string, JsonValue>>({}); // 树形模式的工作副本
 const editorJson = ref(''); // 源码模式文本
 const editorMeaning = ref(''); // 含义:各字段是什么(主/副API都拿)
@@ -89,17 +89,17 @@ function switchTier(t: VarTier) {
   editorTier.value = t;
   loadTier(t);
 }
-loadTier(editorTier.value); // 初始优先载入Nhân vật层;群聊/未进入时回退聊天层
+loadTier(editorTier.value); // 初始优先载入角色层;群聊/未进入时回退聊天层
 
-// 树形Chỉnh sửa改动 → 同步一份到源码文本(切到源码时不落后)
+// 树形编辑改动 → 同步一份到源码文本(切到源码时不落后)
 watch(editorTree, v => { editorJson.value = JSON.stringify(v, null, 2); }, { deep: true });
 
-// 切模式:进树形时用源码文本重解析(接住用户在源码里的Chỉnh sửa);进源码时用树重渲染
+// 切模式:进树形时用源码文本重解析(接住用户在源码里的编辑);进源码时用树重渲染
 function switchMode(m: 'tree' | 'source') {
   if (m === editorMode.value) return;
   if (m === 'tree') {
     const obj = parseObj(editorJson.value);
-    if (!obj) { jsonError.value = 'Mã nguồn JSON không hợp lệ, cần sửa trước khi chuyển sang chế độ xem cấu trúc'; return; }
+    if (!obj) { jsonError.value = 'JSON nguồn không hợp lệ, sửa xong mới chuyển sang chế độ cấu trúc được'; return; }
     editorTree.value = obj;
     jsonError.value = '';
   } else {
@@ -108,7 +108,7 @@ function switchMode(m: 'tree' | 'source') {
   editorMode.value = m;
 }
 
-/** 取当前Chỉnh sửa中的 json(按模式来源);Không có效返回 null。 */
+/** 取当前编辑中的 json(按模式来源);无效返回 null。 */
 function currentEditorJson(): Record<string, JsonValue> | null {
   return editorMode.value === 'tree' ? editorTree.value : parseObj(editorJson.value);
 }
@@ -124,7 +124,7 @@ function saveTemplate() {
   toast(`Đã lưu mẫu ${TIER_META[t].label}`, 'success');
 }
 
-/* ============ 导入 / 导出(模板+说明,不含Giá trị) ============ */
+/* ============ 导入 / 导出(模板+说明,不含值) ============ */
 const exportOpen = ref(false);
 const importOpen = ref(false);
 const importText = ref('');
@@ -153,9 +153,9 @@ function openImport() {
 async function copyExport() {
   try {
     await navigator.clipboard.writeText(exportText.value);
-    toast('Đã sao chép vào bảng tạm', 'success');
+    toast('Đã sao chép vào clipboard', 'success');
   } catch {
-    toast('Sao chép thất bại, vui lòng chọn thủ công trong khung để sao chép', 'error');
+    toast('Sao chép thất bại, hãy tự bôi đen trong ô để chép', 'error');
   }
 }
 function downloadExport() {
@@ -176,7 +176,7 @@ function onImportFile(e: Event) {
 }
 function applyImport() {
   let parsed: unknown;
-  try { parsed = JSON.parse(importText.value); } catch { toast('Phân tích JSON thất bại, vui lòng kiểm tra', 'error'); return; }
+  try { parsed = JSON.parse(importText.value); } catch { toast('Phân tích JSON thất bại, hãy kiểm tra lại', 'error'); return; }
   // 接受 {json,meaning,rule} 包裹(兼容旧 guide → 并入 rule),或裸对象(当作 json)
   let json: Record<string, JsonValue> = {};
   let meaning = '';
@@ -192,16 +192,16 @@ function applyImport() {
       json = o as Record<string, JsonValue>; // 裸对象
     }
   }
-  if (!Object.keys(json).length && !meaning.trim() && !rule.trim()) { toast('Không phân tích được cấu trúc có thể nhập', 'error'); return; }
+  if (!Object.keys(json).length && !meaning.trim() && !rule.trim()) { toast('Không phân tích được cấu trúc nào để nhập', 'error'); return; }
   let tier = importTier.value;
   if (tier === 'char' && !charAvailable.value) tier = 'chat';
   const cur = memory.varTemplates[tier];
-  const mergedJson = { ...cur.json, ...json }; // 顶层浅Gộp(同名整体覆盖)
+  const mergedJson = { ...cur.json, ...json }; // 顶层浅合并(同名整体覆盖)
   const mergedMeaning = [cur.meaning.trim(), meaning.trim()].filter(Boolean).join('\n\n');
   const mergedRule = [cur.rule.trim(), rule.trim()].filter(Boolean).join('\n\n');
   replaceVarsTemplate(tier, { json: mergedJson, meaning: mergedMeaning, rule: mergedRule });
   refreshInjection();
-  if (editorTier.value === tier) loadTier(tier); // 正在Chỉnh sửa该层则刷新Chỉnh sửa器
+  if (editorTier.value === tier) loadTier(tier); // 正在编辑该层则刷新编辑器
   importOpen.value = false;
   toast(`Đã nhập vào mẫu ${TIER_META[tier].label}`, 'success');
 }
@@ -212,7 +212,7 @@ function applyImport() {
     <div class="bbs-section-head">
       <h2 class="bbs-title bbs-title-sub">Biến số</h2>
       <div class="bbs-var-tools">
-        <button class="bbs-add-mini" type="button" :disabled="!hasAnyTemplate" title="Xuất mẫu (chia sẻ)" @click="openExport">
+        <button class="bbs-add-mini" type="button" :disabled="!hasAnyTemplate" title="Xuất mẫu (để chia sẻ)" @click="openExport">
           <Icon name="upload" />
         </button>
         <button class="bbs-add-mini" type="button" title="Nhập mẫu" @click="openImport">
@@ -223,23 +223,23 @@ function applyImport() {
 
     <hr class="bbs-rule" />
 
-    <!-- Trạng thái hiện tại -->
+    <!-- 当前状态 -->
     <div class="bbs-var-blockhead">
       <span class="bbs-var-sub">Trạng thái hiện tại</span>
-      <button class="bbs-mini-btn" type="button" :disabled="!hasLeaf" title="Chỉnh sửa thủ công toàn bộ JSON" @click="openEditState">
-        <Icon name="edit" />Chỉnh sửa
+      <button class="bbs-mini-btn" type="button" :disabled="!hasLeaf" title="Tự sửa toàn bộ JSON" @click="openEditState">
+        <Icon name="edit" />Sửa
       </button>
     </div>
     <pre v-if="hasState" class="bbs-json-view">{{ stateJson }}</pre>
-    <p v-else class="bbs-var-emptyline">Chưa có trạng thái biến số. Khai báo mẫu ban đầu bên dưới, hoặc để AI tự tạo trong cốt truyện (ví dụ: thế lực mới, mục mới).</p>
-    <p v-if="hasState && !hasLeaf" class="bbs-modal-hint">Sửa 'Giá trị hiện tại' cần có tóm tắt trước; hiện hiển thị là trạng thái ban đầu.</p>
+    <p v-else class="bbs-var-emptyline">Chưa có trạng thái biến số nào. Hãy định nghĩa mẫu khởi tạo ở dưới, hoặc để AI tự tạo trong cốt truyện (ví dụ thế lực mới, mục mới).</p>
+    <p v-if="hasState && !hasLeaf" class="bbs-modal-hint">Muốn sửa 「giá trị hiện tại」 thì cần có tóm tắt trước; hiện đang hiển thị trạng thái khởi tạo.</p>
 
-    <!-- Mẫu ban đầu và mô tả -->
+    <!-- 初始模板与说明 -->
     <div class="bbs-var-blockhead bbs-var-tmplhead">
-      <span class="bbs-var-sub">Mẫu ban đầu và mô tả</span>
+      <span class="bbs-var-sub">Mẫu khởi tạo và mô tả</span>
     </div>
     <p class="bbs-modal-hint bbs-var-tmpltip">
-      Cấu trúc ban đầu + Hướng dẫn cho AI. Gộp 3 tầng (Hội thoại &gt; Nhân vật &gt; Toàn cục) làm điểm bắt đầu phát lại, AI dùng lệnh trong cốt truyện để thêm/xóa/sửa. Thay đổi giá trị ban đầu sẽ ảnh hưởng đến giá trị hiện tại của toàn bộ cuộc trò chuyện.
+      Cấu trúc khởi tạo + mô tả cho AI. Ba lớp gộp lại (Cuộc trò chuyện &gt; Nhân vật &gt; Toàn cục) làm điểm khởi đầu khi phát lại, AI dùng lệnh để thêm/sửa/xóa trong cốt truyện. Đổi giá trị khởi tạo sẽ ảnh hưởng tới giá trị hiện tại của cả cuộc trò chuyện.
     </p>
 
     <div class="bbs-typegrid bbs-var-tierpick">
@@ -256,12 +256,12 @@ function applyImport() {
       </button>
     </div>
     <span class="bbs-modal-hint">
-      {{ editorTier === 'char' && !charAvailable ? 'Hiện không có nhân vật đơn lẻ (trò chuyện nhóm/chưa vào), tạm thời không thể sửa tầng nhân vật' : TIER_META[editorTier].hint }}
+      {{ editorTier === 'char' && !charAvailable ? 'Hiện không có nhân vật đơn lẻ (chat nhóm/chưa vào), tạm thời không sửa được lớp Nhân vật' : TIER_META[editorTier].hint }}
     </span>
 
     <div class="bbs-modal-field">
       <div class="bbs-jte-fieldhead">
-        <span class="bbs-modal-label">Cấu trúc ban đầu (có thể để trống để AI tự tạo từ đầu)</span>
+        <span class="bbs-modal-label">Cấu trúc khởi tạo (có thể để trống cho AI tự dựng từ đầu)</span>
         <div class="bbs-mode-toggle">
           <button class="bbs-mode-btn" :class="{ on: editorMode === 'tree' }" type="button" @click="switchMode('tree')">Cấu trúc</button>
           <button class="bbs-mode-btn" :class="{ on: editorMode === 'source' }" type="button" @click="switchMode('source')">Mã nguồn</button>
@@ -269,27 +269,27 @@ function applyImport() {
       </div>
       <div v-if="editorMode === 'tree'" class="bbs-jte-wrap">
         <JsonTreeEditor v-model="editorTree" />
-        <p v-if="!Object.keys(editorTree).length" class="bbs-jte-empty">Cấu trúc trống. Nhấn 'Thêm trường' để tạo cấu trúc muốn theo dõi, hoặc để trống cho AI tự xây dựng trong cốt truyện.</p>
+        <p v-if="!Object.keys(editorTree).length" class="bbs-jte-empty">Cấu trúc trống. Nhấn 「Thêm trường」 để dựng cấu trúc bạn muốn theo dõi, hoặc để trống cho AI tự dựng trong cốt truyện.</p>
       </div>
       <textarea v-else v-model="editorJson" class="bbs-input bbs-json-edit" spellcheck="false" rows="7"></textarea>
       <span v-if="jsonError" class="bbs-json-err">{{ jsonError }}</span>
     </div>
     <label class="bbs-modal-field">
-      <span class="bbs-modal-label">Ý nghĩa (các trường là gì; cả AI cốt truyện và AI tóm tắt đều thấy để hiểu giá trị hiện tại)</span>
+      <span class="bbs-modal-label">Ý nghĩa (từng trường là gì; cả AI viết chính văn lẫn AI tóm tắt đều thấy, để hiểu giá trị hiện tại)</span>
       <textarea
         v-model="editorMeaning"
         class="bbs-input bbs-modal-textarea"
         rows="5"
-        placeholder="Ví dụ: Độ hảo cảm xxx là tình cảm của nhân vật đối với {{user}}, độ hảo cảm khác nhau sẽ dẫn đến hành vi khác nhau."
+        placeholder="Ví dụ: thiện cảm xxx là mức thiện cảm của nhân vật đó với {{user}}; mức thiện cảm khác nhau thì cách hành xử cũng khác nhau."
       ></textarea>
     </label>
     <label class="bbs-modal-field">
-      <span class="bbs-modal-label">Quy tắc thay đổi (khi nào/cách thay đổi, có cho phép tạo mới không; chỉ gửi cho AI tóm tắt, không chèn vào cốt truyện để tránh lặp lại)</span>
+      <span class="bbs-modal-label">Quy tắc thay đổi (khi nào đổi và đổi thế nào, có được tạo mới không; chỉ gửi cho AI tóm tắt, không vào chính văn để tránh việc chính văn nhắc lại biến số)</span>
       <textarea
         v-model="editorRule"
         class="bbs-input bbs-modal-textarea"
         rows="5"
-        placeholder="Ví dụ: Mỗi khi nhân vật có sự kiện với {{user}}, độ hảo cảm sẽ thay đổi, nhưng mỗi lần không quá 5"
+        placeholder="Ví dụ: mỗi lần nhân vật xảy ra sự kiện với {{user}} thì thiện cảm đều thay đổi, nhưng mỗi lần không được dao động quá 5"
       ></textarea>
     </label>
     <div class="bbs-modal-foot bbs-var-savefoot">
@@ -303,14 +303,14 @@ function applyImport() {
       </button>
     </div>
 
-    <!-- Chỉnh sửa Giá trị hiện tại -->
+    <!-- 编辑当前值 -->
     <ModalMask :open="editStateOpen" @close="editStateOpen = false">
-      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa giá trị biến số hiện tại">
+      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa giá trị biến số hiện tại">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa giá trị hiện tại</span>
+          <span class="bbs-modal-title">Sửa giá trị hiện tại</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="editStateOpen = false"><Icon name="close" /></button>
         </header>
-        <p class="bbs-modal-hint">Chỉnh sửa trực tiếp toàn bộ JSON, khi lưu sẽ ghi vào tầng tóm tắt mới nhất (xóa tầng đó có thể hoàn tác).</p>
+        <p class="bbs-modal-hint">Sửa thẳng toàn bộ JSON, lưu là ghi vào tầng tóm tắt mới nhất (xóa tầng đó là hoàn tác được).</p>
         <textarea v-model="stateEdit" class="bbs-input bbs-json-edit bbs-io-area" spellcheck="false"></textarea>
         <span v-if="stateEditErr" class="bbs-json-err">{{ stateEditErr }}</span>
         <footer class="bbs-modal-foot">
@@ -320,23 +320,23 @@ function applyImport() {
       </div>
     </ModalMask>
 
-    <!-- Xuất -->
+    <!-- 导出 -->
     <ModalMask :open="exportOpen" @close="exportOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Xuất mẫu biến số">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">Xuất mẫu biến số</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="exportOpen = false"><Icon name="close" /></button>
         </header>
-        <p class="bbs-modal-hint">Cấu trúc ban đầu sau khi hợp nhất 3 tầng + mô tả (không kèm giá trị cụ thể). Sao chép và gửi để chia sẻ.</p>
+        <p class="bbs-modal-hint">Cấu trúc khởi tạo sau khi gộp ba lớp + phần mô tả (không kèm giá trị cụ thể). Sao chép rồi gửi cho người khác là chia sẻ được.</p>
         <textarea class="bbs-input bbs-json-edit bbs-io-area" readonly :value="exportText"></textarea>
         <footer class="bbs-modal-foot">
-          <button class="bbs-btn" type="button" @click="downloadExport"><Icon name="download" />Tải tập tin</button>
+          <button class="bbs-btn" type="button" @click="downloadExport"><Icon name="download" />Tải tệp về</button>
           <button class="bbs-btn bbs-btn-primary" type="button" @click="copyExport"><Icon name="check" />Sao chép</button>
         </footer>
       </div>
     </ModalMask>
 
-    <!-- Nhập -->
+    <!-- 导入 -->
     <ModalMask :open="importOpen" @close="importOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Nhập mẫu biến số">
         <header class="bbs-modal-head">
@@ -344,15 +344,15 @@ function applyImport() {
           <button class="bbs-item-act" type="button" title="Đóng" @click="importOpen = false"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Dán JSON mẫu</span>
-          <textarea v-model="importText" class="bbs-input bbs-json-edit bbs-io-area" spellcheck="false" placeholder="Dán JSON mẫu biến số được chia sẻ vào đây, hoặc chọn tệp bên dưới"></textarea>
+          <span class="bbs-modal-label">Dán JSON của mẫu</span>
+          <textarea v-model="importText" class="bbs-input bbs-json-edit bbs-io-area" spellcheck="false" placeholder="Dán JSON mẫu biến số được chia sẻ vào đây, hoặc dùng phần chọn tệp bên dưới"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Hoặc nhập từ tập tin</span>
+          <span class="bbs-modal-label">Hoặc nhập từ tệp</span>
           <input class="bbs-input" type="file" accept="application/json,.json" @change="onImportFile" />
         </label>
         <div class="bbs-modal-field">
-          <span class="bbs-modal-label">Nhập vào tầng nào</span>
+          <span class="bbs-modal-label">Nhập vào lớp nào</span>
           <div class="bbs-typegrid">
             <button
               v-for="t in TIER_ORDER"
@@ -366,7 +366,7 @@ function applyImport() {
               {{ TIER_META[t].label }}
             </button>
           </div>
-          <span class="bbs-modal-hint">Hợp nhất vào mẫu tầng đó (các trường cùng tên ở tầng trên cùng sẽ bị ghi đè); phần mô tả sẽ được bổ sung.</span>
+          <span class="bbs-modal-hint">Gộp vào mẫu của lớp đó (các trường cùng tên ở cấp cao nhất sẽ bị ghi đè); phần mô tả sẽ được nối thêm.</span>
         </div>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="importOpen = false">Hủy</button>
@@ -378,8 +378,8 @@ function applyImport() {
 </template>
 
 <style scoped>
-/* Không đặt height:100% —— trang này là luồng tài liệu tự nhiên, cuộn qua .bbs-body.
-   Cố định chiều cao sẽ khiến cột flex đẩy pre trạng thái hiện tại (có overflow) xuống gần như không có chiều cao, không thấy gì cả. */
+/* 不设 height:100% —— 本页是自然文档流,靠 .bbs-body 滚动。
+   钉死高度会让 flex 列把「当前状态」pre(自带 overflow)挤到几乎没高度,什么都看不到。 */
 .bbs-page {
   display: flex;
   flex-direction: column;
@@ -390,7 +390,7 @@ function applyImport() {
   gap: 2px;
 }
 
-/* Tiêu đề khối nhỏ */
+/* 小节标题行 */
 .bbs-var-blockhead {
   display: flex;
   align-items: center;
@@ -428,7 +428,7 @@ function applyImport() {
   cursor: default;
 }
 
-/* Chế độ xem JSON trạng thái hiện tại */
+/* 当前状态 JSON 视图 */
 .bbs-json-view {
   margin: 0;
   padding: 12px 14px;
@@ -501,7 +501,7 @@ function applyImport() {
   line-height: 1.55;
   white-space: pre;
 }
-/* Chuyển chế độ Cấu trúc / Mã nguồn */
+/* 结构 / 源码 模式切换 */
 .bbs-jte-fieldhead {
   display: flex;
   align-items: center;

@@ -82,7 +82,7 @@ function renderMessages(chat: STMessage[], indices: number[], name1: string, nam
       const m = chat[i];
       if (!m) return '';
       // 双标:既标发言方(用户/角色),又带人名 —— 摘要正文用人名,群聊也能区分谁说的
-      const tag = m.is_user ? 'user' : 'nhân vật';
+      const tag = m.is_user ? 'Người dùng' : 'Nhân vật';
       const who = m.is_user ? name1 || 'User' : m.name || name2 || 'Char';
       // cleanBody:裁剪到 <bbs_start>…</bbs_end>(剔除状态栏等正文外格式)+ 整块删噪声标签
       //（思维链/注释/物品旁注/自定义标签)+ 时间标签转可读文本。不再裸删标签。
@@ -182,7 +182,7 @@ async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, f
     const out = await ejs.evalTemplate(text, env);
     if (typeof out === 'string') text = out;
   } catch (e) {
-    console.log('[Bách Bảo Khố] Kết xuất EJS Thế giới thư thất bại (khôi phục văn bản chưa thực thi):', e);
+    console.log('[Bách Bảo Thư] Kết xuất EJS của World Info thất bại (dùng lại văn bản chưa thực thi):', e);
   }
   return text;
 }
@@ -293,7 +293,7 @@ async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: strin
     );
     return joinWorldInfoChunks(chunks);
   } catch (e) {
-    console.log('[Bách Bảo Thư] Kích hoạt thế giới thư thất bại (lùi về không kèm thiết lập):', e);
+    console.log('[Bách Bảo Thư] Kích hoạt World Info thất bại (hạ cấp thành không kèm thiết lập):', e);
     return '';
   }
 }
@@ -317,7 +317,7 @@ function fetchCharCard(): string {
   const fields: Array<[string, string]> = [
     ['Mô tả', String(ch.description ?? '')],
     ['Tính cách', String(ch.personality ?? '')],
-    ['Bối cảnh', String(ch.scenario ?? '')],
+    ['Tình huống', String(ch.scenario ?? '')],
   ];
   const parts: string[] = [];
   for (const [label, raw] of fields) {
@@ -342,13 +342,13 @@ function fetchUserPersona(): string {
 }
 
 // 提示楼正文里的固定句,既给用户看,也用作旧数据兼容识别与末楼去重哨兵。
-const BACKLOG_NOTICE_SENTINEL = 'Lần tạo này đã bị chặn';
+const BACKLOG_NOTICE_SENTINEL = 'Lượt tạo này đã bị chặn';
 
 /** 是否柏宝书自己插入的积压提示楼。正文识别只用于兼容升级前尚未带专用标记的旧提示楼。 */
 function isBacklogNotice(m: STMessage | undefined): boolean {
   if (!m || m.is_user) return false;
   if (m.extra?.bbs_internal_notice === 'backlog') return true;
-  return (m.name === 'Bách Bảo Thư' || m.name === '柏宝书') && typeof m.mes === 'string' && m.mes.includes(BACKLOG_NOTICE_SENTINEL);
+  return m.name === 'Bách Bảo Thư' && typeof m.mes === 'string' && m.mes.includes(BACKLOG_NOTICE_SENTINEL);
 }
 
 /**
@@ -406,7 +406,7 @@ export function isRealAiReply(m: STMessage | undefined): boolean {
 /**
  * 求「保留窗口」的起点索引:从这条消息起(含)都发全文,之前的可摘要/隐藏。
  * 对齐 Horae 的 _resolveAutoSummaryKeepStart——keepRecent 现在数的是 **AI 消息条数**。
- *   - 无 AI tầng → 0(不隐藏)
+ *   - 无 AI 楼 → 0(不隐藏)
  *   - keep<=0 → chat.length(全部可摘要)
  *   - AI 楼数 <= keep → 0(全保留)
  *   - 否则 → 倒数第 keep 个 AI 楼的索引
@@ -504,7 +504,7 @@ export function openingPendingFloor(chat: STMessage[]): number {
   }
   if (lastAi < 0) return -1;
   for (let i = lastAi - 1; i >= 0; i--) {
-    if (isAiFloor(chat[i])) return -1; // 之前还有别的 AI tầng → 不是开场白
+    if (isAiFloor(chat[i])) return -1; // 之前还有别的 AI 楼 → 不是开场白
   }
   if (importedHistoryCovers(lastAi)) return -1; // 已由导入历史接管,不再为开场白单独造叶子
   if (leafValid(chat[lastAi])) return -1; // 已摘 → 锚点已在
@@ -556,10 +556,10 @@ export async function handleGenerationIntercept(
   if (opening >= 0) {
     const inflight = currentSummaryPromise();
     if (inflight) {
-      toast('Đang tạo mốc thời gian cho lời mở đầu, vui lòng đợi...', 'info');
+      toast('Đang tạo mốc thời gian cho lời mở đầu, vui lòng đợi…', 'info');
       await inflight; // promise 永不 reject,不会卡死生成
     } else if (!busy) {
-      toast('Đang tạo mốc thời gian cho lời mở đầu, vui lòng đợi...', 'info');
+      toast('Đang tạo mốc thời gian cho lời mở đầu, vui lòng đợi…', 'info');
       await runSummary(opening);
     }
     // 摘要落盘后 refreshInjection 已把「当前时间」刷成开场白时间;继续走洞判定(通常放行)。
@@ -577,7 +577,7 @@ export async function handleGenerationIntercept(
   if (holes.length === 1) {
     const inflight = currentSummaryPromise();
     if (inflight) {
-      toast('Đang bổ sung tóm tắt tầng trước, vui lòng đợi...', 'info');
+      toast('Đang bổ sung tóm tắt cho tầng trước, vui lòng đợi…', 'info');
       await inflight;
     } else if (!busy) {
       toast('Đang bổ sung tóm tắt cho tầng trước, vui lòng đợi…', 'info');
@@ -605,10 +605,10 @@ export async function handleGenerationIntercept(
     // 多行靠 {{newline}} 宏(sendMessageAs 走 substituteParams 会还原成换行)
     const text = [
       `【Bách Bảo Thư】${BACKLOG_NOTICE_SENTINEL}`,
-      `Chuyện gì đã xảy ra: Vì phía trước có tầng chưa được tóm tắt, để đảm bảo tính liền mạch của cốt truyện, bạn cần bổ sung tóm tắt cho tầng đó rồi mới tiếp tục gửi tin nhắn được`,
-      `Nên làm gì: Nhấn vào đũa phép ở góc dưới bên trái, mở giao diện Bách Bảo Thư, ở mục “Tầng chưa tóm tắt” tại trang đầu tiên, bổ sung từng tầng, hoặc dùng “Bổ sung tóm tắt hàng loạt” để xử lý một lần`,
-      `Bổ sung thất bại: Phần lớn là do vấn đề API, hãy thử nhiều API khác nhau`,
-      `Bổ sung thành công: Sau khi bổ sung thành công, chỉ cần xóa tầng nhắc nhở này đi là có thể tiếp tục tạo bình thường`
+      `Chuyện gì đã xảy ra: Vì phía trước có tầng chưa được tóm tắt, để giữ cốt truyện liền mạch, bạn cần bổ sung tóm tắt cho tầng đó rồi mới gửi tin nhắn tiếp được`,
+      `Nên làm gì: Nhấn cây đũa phép ở góc dưới bên trái để mở Bách Bảo Thư, vào mục “Tầng chưa tóm tắt” ở trang đầu rồi bổ sung từng tầng, hoặc dùng “Bổ sung tóm tắt hàng loạt” để xử lý một lượt`,
+      `Nếu bổ sung thất bại: Phần lớn là do vấn đề API, hãy thử vài API khác nhau`,
+      `Sau khi bổ sung thành công: Chỉ cần xóa tầng nhắc nhở này đi là có thể tiếp tục tạo bình thường`
     ].join('{{newline}}');
     try {
       await exec(`/sendas name="Bách Bảo Thư" ${text}`);
@@ -648,18 +648,18 @@ export async function syncHiddenNow(force = false): Promise<void> {
  * **仅供摘要页「立即摘要」按钮手动调用**——自动触发改用 maybeSummarizePrevAi(单楼增量)。
  */
 export async function checkAutoSummary(): Promise<void> {
-  console.log('[Bách Bảo Thư] checkAutoSummary (thủ công toàn bộ) tiến vào', { enabled: apiSettings.autoSummaryEnabled, busy });
-  if (!engineActiveHere()) { console.log('[Bách Bảo Thư] Thoát sớm: công tắc chính tiện ích tắt hoặc nhân vật bị loại trừ'); return; }
+  console.log('[Bách Bảo Thư] checkAutoSummary (chạy tay toàn bộ) bắt đầu', { enabled: apiSettings.autoSummaryEnabled, busy });
+  if (!engineActiveHere()) { console.log('[Bách Bảo Thư] Thoát sớm: công tắc tổng của plugin đang tắt hoặc nhân vật hiện tại bị loại trừ'); return; }
   if (!apiSettings.autoSummaryEnabled) { console.log('[Bách Bảo Thư] Thoát sớm: chưa bật tự động tóm tắt'); return; }
-  if (busy) { console.log('[Bách Bảo Thư] Thoát sớm: khóa busy'); return; }
+  if (busy) { console.log('[Bách Bảo Thư] Thoát sớm: đang bị khóa busy'); return; }
 
   const ctx = getContext();
   if (!ctx) { console.log('[Bách Bảo Thư] Thoát sớm: không có ctx'); return; }
   const chat = ctx.chat ?? [];
-  if (chat.length === 0) { console.log('[Bách Bảo Thư] Thoát sớm: chat trống'); return; }
+  if (chat.length === 0) { console.log('[Bách Bảo Thư] Thoát sớm: chat rỗng'); return; }
 
   const floors = pendingAiFloors(chat);
-  console.log('[Bách Bảo Thư] Tầng chờ tóm tắt =', floors);
+  console.log('[Bách Bảo Thư] Các tầng chờ tóm tắt =', floors);
   for (const floor of floors) {
     await runSummary(floor);
   }
@@ -768,7 +768,7 @@ export async function maybeSummarizePrevAi(
 
   const holes = holesExceptLast(chat);
   if (holes.length > 1) {
-    console.log('[Bách Bảo Thư] Nhiều lỗ hổng tóm tắt, dừng bổ sung tự động, để người dùng xử lý thủ công:', holes);
+    console.log('[Bách Bảo Thư] Có nhiều lỗ hổng tóm tắt, dừng bổ sung tự động, để người dùng xử lý tay:', holes);
     return;
   }
 
@@ -843,7 +843,7 @@ export function coalesceRanges(indices: number[]): Array<[number, number]> {
 }
 
 /**
- * 同步滑动窗口隐藏Trạng thái:
+ * 同步滑动窗口隐藏状态:
  *  - 隐藏「保留窗口之前、已被摘要覆盖、尚未隐藏」的消息。
  *  - 取消隐藏「曾由本插件隐藏、但现在不应隐藏」的消息。
  * 走 ST 原生 /hide(对齐 Horae、自动同步 DOM、走官方入口),
@@ -954,12 +954,12 @@ function resolveSender(
 ): { send: (messages: ChatMsg[]) => Promise<string>; label: string } | { error: string } {
   const channel = getChannelForTask(task);
   if (channel) {
-    return { send: messages => requestCompletion(channel, messages), label: `Kênh 「${channel.name}」(${channel.model})` };
+    return { send: messages => requestCompletion(channel, messages), label: `Kênh 「${channel.name}」 (${channel.model})` };
   }
   if (!mainApiAvailable()) {
-    return { error: 'Chưa chỉ định kênh API phụ, và API chính hiện không khả dụng (vui lòng điền API chính rồi thử lại, hoặc chỉ định kênh riêng cho nhiệm vụ này)' };
+    return { error: 'Chưa chỉ định kênh API phụ, và API chính hiện không dùng được (hãy điền API chính rồi thử lại, hoặc chỉ định riêng một kênh cho tác vụ này)' };
   }
-  return { send: messages => requestViaMainApi(messages), label: 'API chính (đang dùng trên giao diện chính)' };
+  return { send: messages => requestViaMainApi(messages), label: 'API chính (đang dùng ở giao diện chính)' };
 }
 
 /**
@@ -980,7 +980,7 @@ async function sendAndParse<T>(
     } catch (e) {
       lastErr = e;
       if (attempt < maxRetries) {
-        console.log(`[Bách Bảo Thư] Thử lần ${attempt + 1} thất bại, thử lại:`, e instanceof Error ? e.message : String(e));
+        console.log(`[Bách Bảo Thư] Lần thử thứ ${attempt + 1} thất bại, đang thử lại:`, e instanceof Error ? e.message : String(e));
       }
     }
   }
@@ -1060,10 +1060,10 @@ function applyLeafForFloor(
   replaceLeaf?: LeafExtra,
 ): void {
   if (!chat[aiFloor]) {
-    throw new Error(`Ghi lá tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc yêu cầu)`);
+    throw new Error(`Ghi lá tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc gửi yêu cầu)`);
   }
   if (replaceLeaf && getLeaf(chat[aiFloor]) !== replaceLeaf) {
-    throw new Error(`Tóm tắt lại thất bại: tóm tắt gốc của tầng #${aiFloor} đã thay đổi trong lúc yêu cầu`);
+    throw new Error(`Tóm tắt lại thất bại: tóm tắt gốc của tầng #${aiFloor} đã thay đổi trong lúc gửi yêu cầu`);
   }
   // 时间锚点:从该楼正文标签读起止(先裁剪到正文段,跳过思维链/状态栏里混入的同名标签)
   const tag = parseTimeRange(clampToTimeTags(chat[aiFloor].mes));
@@ -1121,7 +1121,7 @@ async function summarizeFloorWork(
   const ctx = getContext();
   if (!ctx) throw new Error('Không có ngữ cảnh ST');
   if (!chat[aiFloor]) {
-    throw new Error(`Tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc yêu cầu)`);
+    throw new Error(`Tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc gửi yêu cầu)`);
   }
 
   const covered = options.replaceLeaf ? coveredBeforeFloor(chat, aiFloor) : coveredSet(chat);
@@ -1179,11 +1179,11 @@ async function summarizeFloorWork(
   );
   options.onRequestStart?.();
   const delta = await sendAndParse(sender.send, messages, raw => {
-    console.log('[Bách Bảo Thư] Phản hồi tóm tắt thô (chưa làm sạch):\n', raw);
+    console.log('[Bách Bảo Thư] Phản hồi thô của tóm tắt (chưa làm sạch):\n', raw);
     const d = extractJsonObject<SummaryDelta>(raw);
     const summary = llmString(d?.summary);
     if (!d || !summary) {
-      throw new Error(raw.trim() ? 'Tóm tắt thất bại: AI xin lỗi hoặc sai định dạng' : 'Tóm tắt thất bại: AI phản hồi rỗng');
+      throw new Error(raw.trim() ? 'Tóm tắt thất bại: AI xin lỗi hoặc sai định dạng' : 'Tóm tắt thất bại: AI trả về rỗng');
     }
     return { ...d, summary } as SummaryDelta & { summary: string };
   });
@@ -1199,8 +1199,8 @@ async function summarizeFloorWork(
 }
 
 async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {}): Promise<void> {
-  if (!engineActiveHere()) { console.log('[Bách Bảo Thư] runSummary thoát sớm: công tắc chính tiện ích tắt hoặc nhân vật bị loại trừ'); return; }
-  if (busy) { console.log('[Bách Bảo Thư] runSummary thoát sớm: busy'); return; }
+  if (!engineActiveHere()) { console.log('[Bách Bảo Thư] runSummary thoát sớm: công tắc tổng của plugin đang tắt hoặc nhân vật hiện tại bị loại trừ'); return; }
+  if (busy) { console.log('[Bách Bảo Thư] runSummary thoát sớm: đang busy'); return; }
   const sender = resolveSender('summary');
   if ('error' in sender) {
     engineState.lastError = sender.error;
@@ -1338,14 +1338,14 @@ async function summarizeBatchWork(
 
   // 解析 { floors: [...] };校验长度等于块楼数(缺楼/多楼都算失败,触发重试/回退)
   const list = await sendAndParse(sender.send, messages, raw => {
-    console.log('[Bách Bảo Thư] Phản hồi tóm tắt lô thô (chưa làm sạch):\n', raw);
+    console.log('[Bách Bảo Thư] Phản hồi thô của tóm tắt hàng loạt (chưa làm sạch):\n', raw);
     const d = extractJsonObject<{ floors?: SummaryDelta[] }>(raw);
     const floors = d?.floors;
     if (!Array.isArray(floors) || !floors.length) {
-      throw new Error(raw.trim() ? 'Tóm tắt lô thất bại: AI xin lỗi hoặc sai định dạng' : 'Tóm tắt lô thất bại: AI phản hồi rỗng');
+      throw new Error(raw.trim() ? 'Tóm tắt hàng loạt thất bại: AI xin lỗi hoặc sai định dạng' : 'Tóm tắt hàng loạt thất bại: AI trả về rỗng');
     }
     if (floors.length !== block.length) {
-      throw new Error(`Tóm tắt lô thất bại: trả về ${floors.length} tầng, kỳ vọng ${block.length} tầng`);
+      throw new Error(`Tóm tắt hàng loạt thất bại: trả về ${floors.length} tầng, kỳ vọng ${block.length} tầng`);
     }
     const cleaned = floors.map(f => {
       if (!f || typeof f !== 'object') return null;
@@ -1353,7 +1353,7 @@ async function summarizeBatchWork(
       return summary ? { ...f, summary } : null;
     });
     if (cleaned.some(f => !f)) {
-      throw new Error('Tóm tắt lô thất bại: có tầng thiếu summary');
+      throw new Error('Tóm tắt hàng loạt thất bại: có tầng thiếu summary');
     }
     return cleaned as Array<SummaryDelta & { summary: string }>;
   });
@@ -1411,7 +1411,7 @@ export async function batchBackfill(opts: BatchBackfillOpts = {}): Promise<Batch
   }
 
   const batches = planBatches(chat, floors, apiSettings.batchMaxChars, apiSettings.batchMaxFloors);
-  console.log('[Bách Bảo Thư] Bổ sung tóm tắt lô:', total, 'tầng →', batches.length, 'lô,', sender.label);
+  console.log('[Bách Bảo Thư] Bổ sung tóm tắt hàng loạt:', total, 'tầng →', batches.length, 'lô,', sender.label);
 
   busy = true;
   engineState.running = true;
@@ -1430,7 +1430,7 @@ export async function batchBackfill(opts: BatchBackfillOpts = {}): Promise<Batch
         await summarizeBatchWork(chat, block, sender);
       } catch (e) {
         // 整块失败(已含重试)→ 回退:逐楼单独摘。单楼也可能失败(写 lastError),失败楼留作待摘,不中断后续。
-        console.log('[Bách Bảo Thư] Lô thất bại, lùi về từng tầng:', e instanceof Error ? e.message : String(e));
+        console.log('[Bách Bảo Thư] Lô hàng loạt thất bại, lùi về xử lý từng tầng:', e instanceof Error ? e.message : String(e));
         for (const f of block) {
           if (!isAiFloor(chat[f]) || leafValid(chat[f])) continue; // 已被填或非 AI 楼:跳过
           try {
@@ -1586,13 +1586,13 @@ export async function checkResummary(): Promise<number> {
       messages.push({ role: 'user', content: prompt });
       // 发请求 + 解析,失败按设置重试(请求报错或 JSON 无效/缺 summary 都算失败)
       const delta = await sendAndParse(sender.send, messages, raw => {
-        console.log('[Bách Bảo Thư] Phản hồi tổng kết thô (chưa làm sạch):\n', raw);
+        console.log('[Bách Bảo Thư] Phản hồi thô của tổng kết (chưa làm sạch):\n', raw);
         const d = extractJsonObject<{ summary?: string }>(raw);
         const summary = llmString(d?.summary);
         if (!summary) {
           // 输出层级 level+1:为 1 是普通总结,≥2 是二次总结;有文本=掉格式,空白=空回
           const what = level + 1 === 1 ? 'Tổng kết' : 'Tổng kết cấp hai';
-          throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI phản hồi rỗng`);
+          throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI trả về rỗng`);
         }
         return { summary };
       });
@@ -1685,9 +1685,9 @@ function collectSelectableNodes(chat: STMessage[]): Map<string, SelectableNode> 
  * 返回 { made, error }:made=1 成功,0 未生成(error 说明原因)。
  */
 export async function summarizeSelected(nodeIds: string[]): Promise<{ made: number; error?: string }> {
-  if (!engineActiveHere()) return { made: 0, error: 'Tiện ích chưa kích hoạt trong cuộc trò chuyện hiện tại' };
+  if (!engineActiveHere()) return { made: 0, error: 'Plugin chưa có hiệu lực trong cuộc trò chuyện này' };
   if (busy) return { made: 0, error: 'Đang bận, vui lòng thử lại sau' };
-  if (nodeIds.length < 2) return { made: 0, error: 'Cần chọn ít nhất 2 mục mới có thể gộp' };
+  if (nodeIds.length < 2) return { made: 0, error: 'Phải chọn ít nhất hai mục mới gộp được' };
 
   const ctx = getContext();
   if (!ctx) return { made: 0, error: 'Không có ngữ cảnh ST' };
@@ -1697,7 +1697,7 @@ export async function summarizeSelected(nodeIds: string[]): Promise<{ made: numb
   const picked: SelectableNode[] = [];
   for (const id of nodeIds) {
     const n = all.get(id);
-    if (!n) return { made: 0, error: 'Có mục đã chọn bị vô hiệu, vui lòng làm mới và thử lại' };
+    if (!n) return { made: 0, error: 'Có mục đã chọn không còn hợp lệ, hãy làm mới rồi thử lại' };
     picked.push(n);
   }
   // 按覆盖楼层升序(与摘要森林时序一致);无楼层的排最后
@@ -1716,13 +1716,13 @@ export async function summarizeSelected(nodeIds: string[]): Promise<{ made: numb
   const positions: number[] = [];
   for (const n of picked) {
     const p = posOf.get(n.id);
-    if (p === undefined) return { made: 0, error: 'Trong mục chọn có tóm tắt đã được thu thập, vui lòng chỉ chọn tóm tắt tầng trên cùng' };
+    if (p === undefined) return { made: 0, error: 'Trong các mục đã chọn có tóm tắt đã bị thu nhận, hãy chỉ chọn tóm tắt ở tầng trên cùng' };
     positions.push(p);
   }
   positions.sort((a, b) => a - b);
   for (let i = 1; i < positions.length; i++) {
     if (positions[i] !== positions[i - 1] + 1) {
-      return { made: 0, error: 'Chỉ có thể gộp tóm tắt liên tiếp (không được bỏ qua tóm tắt khác ở giữa)' };
+      return { made: 0, error: 'Chỉ gộp được các tóm tắt liên tiếp (không được bỏ cách tóm tắt khác ở giữa)' };
     }
   }
 
@@ -1742,12 +1742,12 @@ export async function summarizeSelected(nodeIds: string[]): Promise<{ made: numb
     if (jb) messages.push({ role: 'system', content: jb });
     messages.push({ role: 'user', content: prompt });
     const delta = await sendAndParse(sender.send, messages, raw => {
-      console.log('[Bách Bảo Thư] Phản hồi tổng kết bắt buộc thô (chưa làm sạch):\n', raw);
+      console.log('[Bách Bảo Thư] Phản hồi thô của tổng kết cưỡng chế (chưa làm sạch):\n', raw);
       const d = extractJsonObject<{ summary?: string }>(raw);
       const summary = llmString(d?.summary);
       if (!summary) {
         const what = level === 1 ? 'Tổng kết' : 'Tổng kết cấp hai';
-        throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI phản hồi rỗng`);
+        throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI trả về rỗng`);
       }
       return { summary };
     });
@@ -1838,11 +1838,11 @@ export function bindEngine(): void {
   const et = ctx.eventTypes;
 
   normalizeBacklogNotices(ctx.chat ?? []);
-  console.log('[Bách Bảo Thư] bindEngine thực thi, lắng nghe', et.USER_MESSAGE_RENDERED, et.GENERATION_STARTED);
+  console.log('[Bách Bảo Thư] bindEngine chạy, đang lắng nghe', et.USER_MESSAGE_RENDERED, et.GENERATION_STARTED);
 
   // 发新消息:此刻末尾 AI 是「上一条已定稿」的回复,从最早缺口开始顺序追赶到它。
   es.on(et.USER_MESSAGE_RENDERED, () => {
-    console.log('[Bách Bảo Thư] USER_MESSAGE_RENDERED → tóm tắt AI tầng trước');
+    console.log('[Bách Bảo Thư] USER_MESSAGE_RENDERED → tóm tắt tin nhắn AI trước đó');
     void maybeSummarizePrevAi(false);
   });
 
@@ -1856,7 +1856,7 @@ export function bindEngine(): void {
       if (type === 'quiet' || type === 'impersonate' || type === 'continue') return; // 非真实新回复
       const chat = getContext()?.chat ?? [];
       const skipLastAi = shouldSkipLastAiForGeneration(chat, type);
-      console.log('[Bách Bảo Thư] GENERATION_STARTED → Tự động tóm tắt, type =', type, '| skipLastAi =', skipLastAi);
+      console.log('[Bách Bảo Thư] GENERATION_STARTED → tự động tóm tắt, type =', type, '| skipLastAi =', skipLastAi);
       void maybeSummarizePrevAi(skipLastAi);
     });
   }
@@ -1869,7 +1869,7 @@ export function bindEngine(): void {
     es.on(et.MESSAGE_EDITED, (messageId?: number) => {
       setTimeout(() => {
         if (typeof messageId === 'number') {
-          try { syncItemLogFromMessage(messageId); } catch (e) { console.warn('[Bách Bảo Thư] Phân tích ngược chú giải vật phẩm thất bại', e); }
+          try { syncItemLogFromMessage(messageId); } catch (e) { console.warn('[Bách Bảo Thư] Phân tích ngược chú thích vật phẩm thất bại', e); }
         }
         reactToChatMutation();
       }, 0);

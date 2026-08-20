@@ -2,12 +2,12 @@
  * 阻塞式向量召回:生成主回复前,按用户输入 + 近期上下文检索相关旧记忆,注入主对话。
  *
  * 管线(全程阻塞,对齐既定方案,不做预取/异步):
- *  1. 查询重写(开关开 + 配了 Viết lại truy vấn模型时):小模型把当前剧情重写成 INTENT + 多mục检索 Q;
- *     失败/未启用则降级为「最近上下文当单mục query」。
+ *  1. 查询重写(开关开 + 配了 Query 重写模型时):小模型把当前剧情重写成 INTENT + 多条检索 Q;
+ *     失败/未启用则降级为「最近上下文当单条 query」。
  *  2. 各 query 各自 embed → vec/search(scopes = 当前 chat + 各 bundle,后端多路 RRF 融合),
- *     纯按 embedding 得分取前 rerankCandidates mục(不套阈值)。
+ *     纯按 embedding 得分取前 rerankCandidates 条(不套阈值)。
  *  3. rerank 候选(用 INTENT 作 query;渠道未配则降级:跳过 rerank,用 embedding 序)。
- *  4. 分档:全文档(rerank≥阈值,取前 fullTextCount,发原文 mes_full)/ Tóm tắt档(embedding≥阈值,发 document)。
+ *  4. 分档:全文档(rerank≥阈值,取前 fullTextCount,发原文 mes_full)/ 摘要档(embedding≥阈值,发 document)。
  *  5. 按 leaf_id 去重 + 排除当前窗口内已全文的叶子 → 拼注入文本 → setExtensionPrompt。
  *
  * 失败/未配置全程静默降级(清空注入槽),向量是增强项,绝不阻断生成。
@@ -42,7 +42,7 @@ import {
   type RecallDebugRerankHit,
 } from './debug';
 
-// 注入槽位:贴近历史Tóm tắt层(顶部附近),与 inject.ts 的历史Tóm tắt同一区域但独立 key。
+// 注入槽位:贴近历史摘要层(顶部附近),与 inject.ts 的历史摘要同一区域但独立 key。
 const RECALL_INJECT_KEY = 'baibai_book_vector_recall';
 const IN_CHAT = 1;
 const ROLE_SYSTEM = 0;
@@ -54,13 +54,13 @@ function recallInjectionDepth(): number {
 
 /**
  * 命中来源标记:
- *  - scope 等于当前聊天 → Trò chuyện này命中,显示楼层号「#5」(msgIndex 即当前楼层号);
- *  - 否则(bundle:<hash>)→ 来自「带数据建新对话」冻结的旧聊天快照,显示「Hồ sơ cũ」。
- * 旧聊天的真实名字/楼层号未追踪(bundle 只存 hash),故统一标「Hồ sơ cũ」让用户知道非Trò chuyện này。
+ *  - scope 等于当前聊天 → 本聊天命中,显示楼层号「#5」(msgIndex 即当前楼层号);
+ *  - 否则(bundle:<hash>)→ 来自「带数据建新对话」冻结的旧聊天快照,显示「旧档」。
+ * 旧聊天的真实名字/楼层号未追踪(bundle 只存 hash),故统一标「旧档」让用户知道非本聊天。
  */
 function sourceLabel(hit: VecHit, selfScope: string | null): string {
   if (selfScope && hit.scope === selfScope) {
-    return typeof hit.msgIndex === 'number' && hit.msgIndex >= 0 ? `#${hit.msgIndex}` : 'Trò chuyện này';
+    return typeof hit.msgIndex === 'number' && hit.msgIndex >= 0 ? `#${hit.msgIndex}` : 'Chat này';
   }
   return 'Hồ sơ cũ';
 }
@@ -84,15 +84,15 @@ function aiFloorCount(chat: STMessage[]): number {
 }
 
 /**
- * 本回合是否值得跑召回。带数据建新对话的Hồ sơ cũ(bundle)始终值得召回——里面是当前聊天没有的旧记忆,
- * 不受任何阈值限制,直接放行。无 bundle 时才看Trò chuyện này是否有「窗口外」可召的旧楼:
+ * 本回合是否值得跑召回。带数据建新对话的旧档(bundle)始终值得召回——里面是当前聊天没有的旧记忆,
+ * 不受任何阈值限制,直接放行。无 bundle 时才看本聊天是否有「窗口外」可召的旧楼:
  *  - resolveKeepStart===0:没有任何 AI 楼被推出滑动窗口,全在窗口内全文发送,
  *    召回的旧楼都会被 windowLeafIds 排除掉,纯属浪费(重写+embed+search+rerank 的额度与延迟)→ 跳过。
  *  - AI 楼数 < minAiFloors(用户设的起召门槛):早期剧情旧记忆少,用户嫌没必要 → 跳过。
- * 任一跳过mục件命中即返回 false;否则 true。
+ * 任一跳过条件命中即返回 false;否则 true。
  */
 function recallWorthRunning(chat: STMessage[]): boolean {
-  if (currentBundleHashes().length > 0) return true; // Hồ sơ cũ无mục件召回
+  if (currentBundleHashes().length > 0) return true; // 旧档无条件召回
   if (resolveKeepStart(chat) === 0) return false; // 全在窗口内,无窗口外旧楼可召
   const min = Math.max(0, apiSettings.vector.recall.minAiFloors);
   if (min > 0 && aiFloorCount(chat) < min) return false; // 未达用户起召门槛
@@ -111,12 +111,12 @@ function fnv1a(text: string): string {
 
 /**
  * 召回结果缓存:重新生成 / 翻页(swipe)时召回输入一字不变,直接复用上次结果,
- * 省掉重写+embed+search+rerank 的额度与时间。只存「最近一次」一mục,key 不匹配即覆盖。
+ * 省掉重写+embed+search+rerank 的额度与时间。只存「最近一次」一条,key 不匹配即覆盖。
  *
- * key = chatId | 最新user楼层号 | hash(最新user文本) | hash(上一mụcAI文本) | 召回参数指纹
+ * key = chatId | 最新user楼层号 | hash(最新user文本) | hash(上一条AI文本) | 召回参数指纹
  *  - 带 user 文本 hash:编辑最新输入后重生成,楼层号没变但内容变了,靠它失效(否则错误复用)。
- *  - 带 AI 文本 hash:编辑上一mục AI 楼后重生成,靠它失效。
- *  - 带召回参数指纹:rerank/embedding 阈值、mục数等任一改动则失效;只改别的Cài đặt(渠道/开关)不失效。
+ *  - 带 AI 文本 hash:编辑上一条 AI 楼后重生成,靠它失效。
+ *  - 带召回参数指纹:rerank/embedding 阈值、条数等任一改动则失效;只改别的设置(渠道/开关)不失效。
  *  - 带 chatId:换聊天后楼层号/哈希偶然相同也不跨聊天误命中。
  */
 interface RecallCache {
@@ -127,7 +127,7 @@ interface RecallCache {
 
 // 暂存到 localStorage:切后台被浏览器丢弃、刷新、开新标签页后召回缓存仍在,免得白白重召回。
 // 跨天/跨标签的残留无副作用:key 已含 chatId+楼层+内容哈希+参数指纹,对不上只会重算,绝不误命中。
-// (不违反「Cài đặt别用 localStorage」那mục——那是Cài đặt要跨设备同步必走服务器;召回缓存是本机临时结果,无需同步。)
+// (不违反「设置别用 localStorage」那条——那是设置要跨设备同步必走服务器;召回缓存是本机临时结果,无需同步。)
 // 失败全静默(隐私模式/配额满):退化为无缓存,绝不影响召回主流程。
 function loadRecallCache(): RecallCache | null {
   try {
@@ -161,10 +161,10 @@ function recallParamFingerprint(cfg: typeof apiSettings.vector.recall): string {
 }
 
 /**
- * 构造当前轮的缓存 key。取「最新 user 楼层」需从后往前扫第一mục is_user——
+ * 构造当前轮的缓存 key。取「最新 user 楼层」需从后往前扫第一条 is_user——
  * 重生成时末尾可能是待替换的 AI 楼/系统楼,直接取 chat[length-1] 会取错。
- * 上一mục AI 文本 = 该 user 楼**之前**第一mục非 user 楼(没有则空)。
- * ⚠️ 不能取 user 之后那mục:swipe 时那正是被重生成、内容每次都变的当前 AI 楼,
+ * 上一条 AI 文本 = 该 user 楼**之前**第一条非 user 楼(没有则空)。
+ * ⚠️ 不能取 user 之后那条:swipe 时那正是被重生成、内容每次都变的当前 AI 楼,
  *    取了它缓存永不命中、白做。取 user 之前的稳定 AI 楼才对。
  * 缺 chatId 或无 user 楼 → 返回 null,本轮不走缓存(照常实算)。
  */
@@ -197,7 +197,7 @@ let recalling = false;
 
 /** 召回是否在当前聊天生效。 */
 function recallActiveHere(): boolean {
-  if (!engineActiveHere()) return false; // 插件总开关关 / 当前Nhân vật被排除 → 不召回
+  if (!engineActiveHere()) return false; // 插件总开关关 / 当前角色被排除 → 不召回
   if (!apiSettings.vector.enabled) return false;
   return !!currentVectorDb() && recallScopes().length > 0;
 }
@@ -231,9 +231,9 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   const fn = ctx?.setExtensionPrompt;
   if (typeof fn !== 'function' || !chat.length) return;
 
-  // 楼层还少 / 全在窗口内且无Hồ sơ cũ:本回合无召回价值,跳过整mục管线(清空注入槽,避免残留上次召回)。
+  // 楼层还少 / 全在窗口内且无旧档:本回合无召回价值,跳过整条管线(清空注入槽,避免残留上次召回)。
   if (!recallWorthRunning(chat)) {
-    setRecallStatus('Không triệu hồi: Số tầng chưa đạt ngưỡng hoặc toàn bộ nằm trong cửa sổ');
+    setRecallStatus('Chưa truy hồi: tầng chưa đạt ngưỡng khởi động hoặc đều nằm trong cửa sổ');
     clearRecallInjection();
     return;
   }
@@ -241,13 +241,13 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   const cfg = apiSettings.vector.recall;
   const scopes = recallScopes();
 
-  // 缓存命中(重生成/翻页且召回输入未变):直接复用上次注入文本 + 调试快照,跳过整mục管线。
+  // 缓存命中(重生成/翻页且召回输入未变):直接复用上次注入文本 + 调试快照,跳过整条管线。
   const cacheKey = buildRecallCacheKey(chat, cfg);
   const cached = cacheKey ? loadRecallCache() : null;
   if (cacheKey && cached && cached.key === cacheKey) {
     fn(RECALL_INJECT_KEY, cached.text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     restoreRecallDebug(cached.debug);
-    setRecallStatus(`${cached.debug.status} (Tái sử dụng bộ nhớ đệm)`);
+    setRecallStatus(`${cached.debug.status} (dùng lại bộ đệm)`);
     return;
   }
 
@@ -260,11 +260,11 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
     // 否则这些旧剧情会直接漏召回。只阻塞窗口外,窗口内交给防抖增量。
     await ensureRecallIndex(signal);
 
-    // 1) 查询重写(强制启用,无降级):得多mục query 向量 + rerank 用的 query 文本。
+    // 1) 查询重写(强制启用,无降级):得多条 query 向量 + rerank 用的 query 文本。
     // 重写失败/无 query 会抛错 → 落到外层 catch,清空注入槽、结束本次召回。
     const { queryVectors, rerankQuery } = await resolveQueryVectors(signal);
     if (!queryVectors.length) {
-      setRecallStatus('Không triệu hồi: Viết lại truy vấn không tạo ra query nào');
+      setRecallStatus('Chưa truy hồi: viết lại truy vấn không tạo ra query nào');
       clearRecallInjection();
       return;
     }
@@ -287,7 +287,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
       })),
     );
     if (!results.length) {
-      setRecallStatus('Không triệu hồi: Tìm kiếm không có ứng viên');
+      setRecallStatus('Chưa truy hồi: tìm kiếm không có ứng viên');
       clearRecallInjection();
       return;
     }
@@ -295,17 +295,17 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
     // 3) rerank(用 INTENT/重写 query;渠道未配 → 降级:用 embedding 序,score 复用 similarity)
     const ranked = await rerankCandidates(rerankQuery, results, signal);
 
-    // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史Tóm tắt注入)
+    // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
     const now = latestStoryTime(chat);
     const { text, tiers } = buildRecallText(ranked, cfg, selfScope, now);
     recordRerankDebug(ranked, tiers, selfScope);
     fn(RECALL_INJECT_KEY, text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     setRecallInjected(text);
-    setRecallStatus(text ? 'Triệu hồi hoàn tất' : 'Triệu hồi hoàn tất: không có nội dung đạt chuẩn, lượt này không chèn');
+    setRecallStatus(text ? 'Truy hồi xong' : 'Truy hồi xong: không có nội dung nào đạt chuẩn, lượt này không chèn gì');
     // 实算成功才落缓存(失败/降级路径不缓存,下次重试)。存调试快照供命中时还原面板。
     if (cacheKey) saveRecallCache({ key: cacheKey, text, debug: snapshotRecallDebug() });
   } catch (e) {
-    console.warn('[Vectơ Bách Bảo Thư] Triệu hồi thất bại (giảm cấp thành không triệu hồi):', e);
+    console.warn('[Vectơ Bách Bảo Thư] Truy hồi thất bại (hạ cấp thành không truy hồi):', e);
     setRecallStatus(`Thất bại: ${e instanceof Error ? e.message : String(e)}`);
     clearRecallInjection();
   } finally {
@@ -313,7 +313,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   }
 }
 
-/** 把分档结果写入调试快照:按 leaf_id 去重(保留首mục),tier 取 buildRecallText 标记,缺省 drop。 */
+/** 把分档结果写入调试快照:按 leaf_id 去重(保留首条),tier 取 buildRecallText 标记,缺省 drop。 */
 function recordRerankDebug(
   ranked: RankedHit[],
   tiers: Map<string, 'full' | 'brief'>,
@@ -338,8 +338,8 @@ function recordRerankDebug(
 }
 
 /**
- * 解析检索用的多mục query 向量 + rerank 用的 query 文本。
- * 查询重写**强制启用、无降级**:rewrite 得 INTENT + 多mục Q,各自 embed;rerank query 用 INTENT(无则首mục Q)。
+ * 解析检索用的多条 query 向量 + rerank 用的 query 文本。
+ * 查询重写**强制启用、无降级**:rewrite 得 INTENT + 多条 Q,各自 embed;rerank query 用 INTENT(无则首条 Q)。
  * 重写失败 / 无 query → 直接抛错,由 runVectorRecall 结束本次召回(不再降级为单 query)。
  */
 async function resolveQueryVectors(
@@ -347,8 +347,8 @@ async function resolveQueryVectors(
 ): Promise<{ queryVectors: string[]; rerankQuery: string }> {
   const { intent, queries } = await rewriteQuery(signal);
   setRecallRewrite(intent, queries);
-  if (!queries.length) throw new Error('Viết lại truy vấn không tạo ra bất kỳ query nào');
-  // 检索向量:多mục Q(INTENT 偏长偏全文,留给 rerank,不进检索向量以免稀释)
+  if (!queries.length) throw new Error('Viết lại truy vấn không tạo ra query nào');
+  // 检索向量:多条 Q(INTENT 偏长偏全文,留给 rerank,不进检索向量以免稀释)
   const vecs = await embedTexts(queries, signal);
   const queryVectors = vecs.map(v => encodeFloat32Base64(v));
   return { queryVectors, rerankQuery: intent || queries[0] };
@@ -362,8 +362,8 @@ interface RankedHit extends VecHit {
 async function rerankCandidates(query: string, hits: VecHit[], signal?: AbortSignal): Promise<RankedHit[]> {
   // rerank 渠道未配置 → 直接降级(embedTexts/resolveVectorModel 在 rerank 缺渠道时会抛错)
   try {
-    // 全文精排:发楼层原文(mesFull,已含内嵌起止时间)给 rerank,语义比Tóm tắt更全;
-    // 无原文(如种子叶子)退Tóm tắt document,此时补 【故事时间】头给时间上下文。
+    // 全文精排:发楼层原文(mesFull,已含内嵌起止时间)给 rerank,语义比摘要更全;
+    // 无原文(如种子叶子)退摘要 document,此时补 【故事时间】头给时间上下文。
     // (超长由 rerankDocuments 内部按 token 截断/分批)
     const docs = hits.map(h => {
       // mesFull 现存原文,发给 rerank 前过 cleanBody(剔除状态栏/思维链/自定义标签等,
@@ -388,10 +388,10 @@ async function rerankCandidates(query: string, hits: VecHit[], signal?: AbortSig
 /**
  * 按分档规则拼注入文本:
  *  - 全文档:rerankScore ≥ rerankThreshold,取前 fullTextCount,发 mes_full(无则退 document)。
- *  - Tóm tắt档:rerankScore < rerankThreshold 但 similarity ≥ embeddingThreshold,发 document。
+ *  - 摘要档:rerankScore < rerankThreshold 但 similarity ≥ embeddingThreshold,发 document。
  *  - 总数 ≤ finalRecallCount;按 leaf_id 去重(已在后端跨 scope 合并,这里再兜底)。
  *
- * 返回拼好的注入文本 + 每mục被采纳叶子的分档(full/brief),供调试面板标注 tier。
+ * 返回拼好的注入文本 + 每条被采纳叶子的分档(full/brief),供调试面板标注 tier。
  */
 function buildRecallText(
   ranked: RankedHit[],
@@ -426,7 +426,7 @@ function buildRecallText(
       if (!body) continue;
       seen.add(h.leafId);
       tiers.set(h.leafId, 'brief');
-      briefChunks.push(fmtChunk(h, body, false, selfScope, now)); // Tóm tắt档无内嵌时间,补 【(相对) 区间】头
+      briefChunks.push(fmtChunk(h, body, false, selfScope, now)); // 摘要档无内嵌时间,补 【(相对) 区间】头
     }
     // 两档都不达标:丢弃
   }
@@ -440,7 +440,7 @@ function buildRecallText(
 /**
  * 把索引时存的「未压缩起止段」格式化成展示用时间头:【(相对) 起 - 止】。
  *  - 压缩成区间显示(compactTimeLabel:删结束端重复日期);
- *  - 用结束时间相对「现在」(故事内最新时间 now)算相对前缀(对齐历史Tóm tắt的 inject.ts)。
+ *  - 用结束时间相对「现在」(故事内最新时间 now)算相对前缀(对齐历史摘要的 inject.ts)。
  * 无时间 → 空串。
  */
 function fmtStoryTimeHead(storyTime: string, now: string): string {
@@ -453,7 +453,7 @@ function fmtStoryTimeHead(storyTime: string, now: string): string {
 }
 
 /**
- * 单mục召回片段:行首加来源标记(Trò chuyện này「#5」/ Hồ sơ cũ),让主模型知道这段回忆出处;
+ * 单条召回片段:行首加来源标记(本聊天「#5」/ 旧档),让主模型知道这段回忆出处;
  * body 未自带内嵌时间时再补一个故事时间头【(相对) 起 - 止】(若有)。
  */
 function fmtChunk(h: RankedHit, body: string, bodyHasInlineTime: boolean, selfScope: string | null, now: string): string {

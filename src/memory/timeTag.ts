@@ -26,34 +26,34 @@ export const VARS_TAG = 'bbs_vars';
  * 所有「时间锚点生产提示词」共用的完整格式协议。
  * 数字日期缺年份时虽能勉强解析月日,但跨年相对时间与周几都不可靠,故从源头禁止省略。
  */
-export const RULE_COMPLETE_TIME_ANCHOR = `【Định dạng mốc thời gian hoàn chỉnh (Hệ thống bắt buộc)】
-- Với đề tài hiện đại, dương lịch hoặc các đề tài dùng ngày tháng dạng số, mỗi thời điểm đều phải viết theo định dạng "YYYY/M/D HH:mm" có đầy đủ năm (như 1988/9/29 21:30), không được lược bỏ năm.
-- Nghiêm cấm chỉ viết các dạng rút gọn thiếu năm hoặc thiếu ngày như "9/29 21:30", "ngày 29 tháng 9 21:30", "21:30", "cùng ngày 21:30".
-- Thời gian bắt đầu và thời gian kết thúc đều phải lặp lại đầy đủ ngày và năm; ngay cả khi cùng năm, cùng tháng, cùng ngày, cũng không được lược bỏ ở bất kỳ đầu nào.
-- Khi mốc thời gian đã có chứa năm hoặc niên hiệu, các mốc sau phải kế thừa nguyên trạng và giữ lại năm hoặc niên hiệu đó, không được tự viết tắt hay làm mất.
-- Khi mở đầu câu chuyện chưa có bất kỳ mốc thời gian nào, phải thiết lập một lần thời gian bắt đầu có đầy đủ năm, sau đó dùng liên tục.
-- Đề tài cổ trang, kỳ ảo và các đề tài không dùng dương lịch không bắt buộc dùng số dương lịch, nhưng mỗi thời điểm đều phải giữ đầy đủ niên hiệu và năm (như "Khánh Lịch năm thứ tư tiết mộ xuân·giờ Thìn ba khắc"), không được chỉ viết tháng, ngày, mùa hay giờ thần.`;
+export const RULE_COMPLETE_TIME_ANCHOR = `【Định dạng mốc thời gian đầy đủ (hệ thống bắt buộc)】
+- Với đề tài hiện đại, dương lịch hoặc bất kỳ đề tài nào dùng ngày tháng dạng số, mỗi thời điểm đều phải viết theo định dạng "YYYY/M/D HH:mm" có đủ năm (ví dụ 1988/9/29 21:30), không được bỏ năm.
+- Nghiêm cấm chỉ viết dạng rút gọn thiếu năm hoặc thiếu ngày như "9/29 21:30", "ngày 29 tháng 9 21:30", "21:30", "cùng ngày 21:30".
+- Thời gian bắt đầu và thời gian kết thúc đều phải ghi lại đầy đủ ngày và năm; kể cả khi hai mốc cùng năm, cùng tháng, cùng ngày cũng không được lược bỏ ở bất kỳ đầu nào.
+- Khi mốc thời gian sẵn có đã kèm năm hoặc niên hiệu, các mốc sau phải kế thừa nguyên vẹn năm hoặc niên hiệu đó, không được tự rút gọn hay bỏ đi.
+- Khi mở đầu câu chuyện chưa có mốc thời gian nào, phải thiết lập một lần thời gian bắt đầu có đủ năm rồi dùng nhất quán về sau.
+- Đề tài cổ trang, kỳ ảo và các đề tài không dùng dương lịch thì không bắt buộc dùng số dương lịch, nhưng mỗi thời điểm vẫn phải giữ đủ niên hiệu và năm (ví dụ "Khánh Lịch năm thứ tư, cuối xuân, giờ Thìn khắc ba"), không được chỉ ghi tháng, ngày, mùa hay canh giờ.`;
 
 /** 注入主对话的固定提示词默认值(可在设置里覆盖)。 */
-export const TIME_TAG_PROMPT = `【Yêu cầu mốc thời gian (Hệ thống bắt buộc)】
-Ở phần đầu tiên và cuối cùng trong mỗi lần xuất văn bản cốt truyện, hãy đặt một nhãn thời gian, chỉ rõ thời điểm bắt đầu và kết thúc của đoạn cốt truyện này:
+export const TIME_TAG_PROMPT = `【Yêu cầu về mốc thời gian (hệ thống bắt buộc)】
+Mỗi lần xuất chính văn, hãy đặt một nhãn thời gian ở ngay đầu và một ở ngay cuối, ghi rõ thời điểm bắt đầu và kết thúc của đoạn cốt truyện này:
 
 <${START_TAG}>1988/9/29 21:30</${START_TAG}>
-(Nội dung câu chuyện...)
+(Chính văn...)
 <${END_TAG}>1988/9/29 21:45</${END_TAG}>
 
 Quy tắc:
-- Thời gian phải cụ thể, định vị rõ ràng, phong cách nhất quán với thế giới quan cốt truyện: hiện đại dùng ngày giờ số (ví dụ 1988/9/29 21:30); cổ trang/kỳ ảo dùng niên hiệu và giờ thần tương ứng (ví dụ Khánh Lịch năm thứ tư·tiết mộ xuân·giờ Thìn ba khắc). Trọng tâm là 'định vị được một thời điểm cụ thể', không bắt buộc số Ả Rập.
-- Nghiêm cấm cách nói mơ hồ không định vị được thời điểm cụ thể như "một lúc sau", "không lâu", "một ngày nọ", "cùng ngày"...
-- Lấy thời gian kết thúc của đoạn trước làm mốc chuẩn, kết hợp diễn biến cốt truyện hợp lý để thúc đẩy thời gian (trò chuyện khoảng vài phút, ăn uống khoảng một giờ, qua đêm sang ngày hôm sau...).
-- Nếu đây là mở đầu câu chuyện, trước đó chưa có thời gian đã biết nào, hãy tự thiết lập một thời điểm bắt đầu cụ thể phù hợp với thế giới quan này, sau đó lấy đó làm chuẩn để thúc đẩy —— đây là thiết lập hợp lý cần thiết để hệ thống ký ức tạo mốc thời gian, không coi là bịa đặt; tuyệt đối không dùng các từ tạm như "một ngày nọ" để làm cho có.
-- Mỗi nhãn chỉ xuất hiện đúng một lần, nằm ngay sát đầu và cuối văn bản cốt truyện; bên trong nhãn chỉ ghi thời gian, đừng viết bất cứ gì khác.
-- Hai nhãn này là mốc định vị để hệ thống ký ức đọc, vui lòng bắt buộc phải xuất ra mỗi lần.
+- Thời gian phải cụ thể, xác định được rõ ràng, phong cách khớp với thế giới quan của chính văn: đề tài hiện đại dùng ngày giờ dạng số (ví dụ 1988/9/29 21:30); đề tài cổ trang/kỳ ảo dùng niên hiệu và canh giờ tương ứng (ví dụ Khánh Lịch năm thứ tư, cuối xuân, giờ Thìn khắc ba). Điều quan trọng là "xác định được một thời điểm cụ thể", không bắt buộc dùng chữ số Ả Rập.
+- Cấm các cách nói mơ hồ không xác định được thời điểm cụ thể như "lát sau", "chẳng bao lâu", "một ngày nọ", "cùng ngày hôm đó".
+- Lấy thời gian kết thúc của đoạn trước làm mốc, rồi đẩy thời gian tới một cách hợp lý theo diễn biến đoạn này (hội thoại chừng vài phút, một bữa ăn chừng một tiếng, ngủ qua đêm thì sang ngày hôm sau...).
+- Nếu đây là phần mở đầu câu chuyện và trước đó chưa có thời gian nào, hãy tự đặt một thời điểm khởi đầu cụ thể phù hợp với thế giới quan rồi lấy đó làm mốc — đây là thiết lập hợp lý cần thiết để hệ thống ký ức có mốc thời gian, không tính là bịa; nhưng tuyệt đối không được cho qua bằng những từ chung chung như "một ngày nọ".
+- Mỗi nhãn chỉ xuất hiện đúng một lần, nằm sát đầu và sát cuối chính văn; bên trong nhãn chỉ ghi thời gian, không ghi gì khác.
+- Hai nhãn này là mốc để hệ thống ký ức đọc, nhất định phải xuất ra ở mọi lượt.
 
 ${RULE_COMPLETE_TIME_ANCHOR}
 
 【Định dạng KHÔNG cần xuất ra】
-Trạng thái hiện tại trong bản tin mật là nội dung mà plugin ký ức cung cấp để bạn nắm bắt tình tiết trước đó, chứ không phải định dạng yêu cầu bạn xuất ra ở cuối chính văn; trong mọi trường hợp đừng xuất bản tin mật ở cuối chính văn`;
+Phần trạng thái hiện tại trong bản tin riêng là nội dung plugin ký ức cung cấp để bạn nắm được tình tiết trước đó, chứ không phải định dạng yêu cầu bạn xuất ra ở cuối chính văn; trong mọi trường hợp, đừng xuất bản tin riêng ở cuối chính văn`;
 
 /** 当前生效的固定提示词(用户自定义优先,空则用内置默认)。 */
 export function timeTagPrompt(): string {
@@ -213,7 +213,7 @@ function isManagedCloseLine(line: string, tag: string): boolean {
 function managedBlockLooksOwned(tag: string, inner: string): boolean {
   const lines = inner.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   if (!lines.length) return false;
-  const re = tag === ITEMS_TAG ? /^(Nhận được|消耗|Tiêu hao|失去|Mất|获得)\s+/i : /^(Thiết lập|设定|Thay đổi|变更|Thêm mới|新增|Xóa|删除)\s+/i;
+  const re = tag === ITEMS_TAG ? /^(Nhận được|Tiêu hao|Mất|获得|消耗|失去)\s+/ : /^(Thiết lập|Thay đổi|Thêm mới|Xóa|设定|变更|新增|删除)\s+/;
   return lines.every(line => re.test(line));
 }
 
@@ -481,13 +481,13 @@ function hideTimeFindRegex(): string {
 
 /** 物品旁注允许跨行,但只隐藏「独占行 + 插件物品动词格式」的完整块。 */
 function hideItemsFindRegex(): string {
-  const items = `(^|\\r?\\n)[ \\t]*<${ITEMS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Nhận được|消耗|Tiêu hao|失去|Mất|获得)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${ITEMS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
+  const items = `(^|\\r?\\n)[ \\t]*<${ITEMS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Nhận được|Tiêu hao|Mất|获得|消耗|失去)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${ITEMS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
   return `/${items}/gi`;
 }
 
 /** 变量旁注允许跨行,但只隐藏「独占行 + 插件变量动词格式」的完整块。 */
 function hideVarsFindRegex(): string {
-  const vars = `(^|\\r?\\n)[ \\t]*<${VARS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Thiết lập|设定|Thay đổi|变更|Thêm mới|新增|Xóa|删除)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${VARS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
+  const vars = `(^|\\r?\\n)[ \\t]*<${VARS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Thiết lập|Thay đổi|Thêm mới|Xóa|设定|变更|新增|删除)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${VARS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
   return `/${vars}/gi`;
 }
 

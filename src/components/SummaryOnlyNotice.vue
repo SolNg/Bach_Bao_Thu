@@ -10,7 +10,7 @@ defineProps<{ subject: string }>();
     <span class="bbs-summary-only-icon"><Icon name="eye-off" /></span>
     <div class="bbs-summary-only-copy">
       <strong>Chỉ ghi lại, không gửi cho AI hội thoại chính</strong>
-      <p>API phụ vẫn phân tích và cập nhật {{ subject }}, dùng để tạo tóm tắt và duy trì sổ sách Bách Bảo Thư; những dữ liệu này sẽ không được tiêm vào làm trạng thái hiện tại.</p>
+      <p>API phụ vẫn phân tích và cập nhật {{ subject }} để tạo tóm tắt và duy trì sổ sách của Bách Bảo Thư; những dữ liệu này sẽ không được chèn vào làm trạng thái hiện tại.</p>
     </div>
   </aside>
 </template>

@@ -2,11 +2,11 @@
  * 图片上传:把用户选的本地图片**压缩**后存到 ST 服务器,拿回一个短路径串
  * (如 /user/images/baibai_book/orb.webp)。
  *
- * 为什么不直接把 base64 存进Cài đặt:base64 会把图塞进 settings.json,大图让该文件膨胀、
+ * 为什么不直接把 base64 存进设置:base64 会把图塞进 settings.json,大图让该文件膨胀、
  * 每次保存都带上它。改存「服务器路径串」——既跨设备同步(同一 ST 实例各端共享图片),
  * 又不撑大 settings。
  *
- * 两mục路:
+ * 两条路:
  *  · 静态图(png/jpg/webp…)→ canvas 缩放压成 webp,控制体积。
  *  · GIF → **原样上传**(canvas 只取首帧会丢动画),仅做体积上限校验。
  *
@@ -26,7 +26,7 @@ function readAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => resolve(String(fr.result));
-    fr.onerror = () => reject(fr.error ?? new Error('Đọc tập tin thất bại'));
+    fr.onerror = () => reject(fr.error ?? new Error('Đọc tệp thất bại'));
     fr.readAsDataURL(file);
   });
 }
@@ -46,7 +46,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Giải mã hình ảnh thất bại'));
+    img.onerror = () => reject(new Error('Giải mã ảnh thất bại'));
     img.src = src;
   });
 }
@@ -82,7 +82,7 @@ async function compressToBase64(file: File): Promise<string> {
  */
 let seq = 0;
 export async function uploadOrbImage(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) throw new Error('Vui lòng chọn tập tin hình ảnh');
+  if (!file.type.startsWith('image/')) throw new Error('Vui lòng chọn tệp ảnh');
 
   let base64: string;
   let format: string;
@@ -97,7 +97,7 @@ export async function uploadOrbImage(file: File): Promise<string> {
     base64 = await compressToBase64(file);
     format = 'webp';
   }
-  if (!base64) throw new Error('Xử lý hình ảnh thất bại');
+  if (!base64) throw new Error('Xử lý ảnh thất bại');
 
   const ctx = getContext();
   const headers = ctx?.getRequestHeaders?.();
@@ -120,9 +120,9 @@ export async function uploadOrbImage(file: File): Promise<string> {
     } catch {
       /* 响应非 JSON */
     }
-    throw new Error(detail || `Tải lên thất bại(${res.status})`);
+    throw new Error(detail || `Tải lên thất bại (${res.status})`);
   }
   const data = (await res.json()) as { path?: string };
-  if (!data.path) throw new Error('Máy chủ không trả về đường dẫn hình ảnh');
+  if (!data.path) throw new Error('Máy chủ không trả về đường dẫn ảnh');
   return data.path;
 }

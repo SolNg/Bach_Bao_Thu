@@ -279,7 +279,7 @@ export function buildHistoryInjectionText(): string {
   if (!sums.length) return '';
   // 注入路径带相对时间前缀;参照点 = 故事内最新时间(读正文标签,不受是否已摘影响)
   // 首尾私密简报框定,避免主模型把摘要当成要复述/输出的模板
-  return `${MEMORY_BRIEFING_NOTE}\n[Tóm tắt cốt truyện lịch sử]\n${renderHistoryNodesWithRelative(sums, latestStoryTime(chat))}\n${MEMORY_BRIEFING_END}`;
+  return `${MEMORY_BRIEFING_NOTE}\n[Tóm tắt cốt truyện đã qua]\n${renderHistoryNodesWithRelative(sums, latestStoryTime(chat))}\n${MEMORY_BRIEFING_END}`;
 }
 
 /**
@@ -325,14 +325,14 @@ function fmtSceneContext(scenes: MemScene[], here: string, locationPath?: string
     const detailed = chain
       .map(n => (oneLine(n.desc) ? `${n.name}(${oneLine(n.desc)})` : n.name))
       .join(' › ');
-    lines.push(`Vị trí hiện tại (từ lớn đến nhỏ):${detailed}`);
+    lines.push(`Vị trí hiện tại (từ lớn tới nhỏ): ${detailed}`);
   }
   // 其他地点:仅名称(用完整路径表达层级),排除已在祖先链里详述的
   const others = scenes
     .filter(s => !chainIds.has(s.id))
     .map(s => s.path.join(' › '));
   if (others.length) {
-    lines.push(`Các địa điểm đã biết khác (chỉ tên, không ghi lặp lại):\n${others.map(o => `  - ${o}`).join('\n')}`);
+    lines.push(`Các địa điểm đã biết khác (chỉ tên, đừng ghi lặp):\n${others.map(o => `  - ${o}`).join('\n')}`);
   }
   return lines.join('\n');
 }
@@ -367,11 +367,11 @@ function fmtProtagonistContext(protagonist: MemProtagonist, name: string, now: s
 /** 把 NPC 的「即时状态」(着装/状态/所在)拼成一段尾注;无则空串。供在场与主要角色组复用。 */
 function npcStateTail(n: MemNpc, withPlace: boolean): string {
   const tail: string[] = [];
-  if (oneLine(n.outfit)) tail.push(`Trang phục:${oneLine(n.outfit)}`);
-  if (oneLine(n.condition)) tail.push(`Trạng thái:${oneLine(n.condition)}`);
+  if (oneLine(n.outfit)) tail.push(`Trang phục: ${oneLine(n.outfit)}`);
+  if (oneLine(n.condition)) tail.push(`Trạng thái: ${oneLine(n.condition)}`);
   if (withPlace) {
     if (n.follow) tail.push('Đồng hành');
-    else if (oneLine(n.location)) tail.push(`Tại:${oneLine(n.location)}`);
+    else if (oneLine(n.location)) tail.push(`Tại: ${oneLine(n.location)}`);
   }
   return tail.length ? ` 〔${tail.join(';')}〕` : '';
 }
@@ -428,7 +428,7 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
         return `  - ${head}${rel}${npcStateTail(n, true)}`;
       })
       .join('\n');
-    lines.push(`Nhân vật chính (diễn viên cốt lõi, cần luôn giữ sự liền mạch của trạng thái hiện tại):\n${detailed}`);
+    lines.push(`Nhân vật trọng yếu (vai chính cốt lõi, luôn phải giữ trạng thái hiện tại của họ nhất quán):\n${detailed}`);
   }
   if (present.length) {
     const detailed = present
@@ -461,7 +461,7 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
         return `  - ${n.name}${bracket}${pers}${place}`;
       })
       .join('\n');
-    lines.push(`Nhân vật cùng khu vực (ở gần nhưng chưa chắc chạm mặt; có thể cho xuất hiện tự nhiên khi cần, không tự ý đổi thiết lập):\n${brief}`);
+    lines.push(`Nhân vật cùng khu vực (ở gần nhưng chưa chắc chạm mặt; khi cần có thể cho họ xuất hiện tự nhiên, đừng tự đổi thiết lập):\n${brief}`);
   }
   if (absent.length) {
     // 不在场:仅名 + 性别 + 关系称谓 + 身份,按所在地括注;无外貌/性格/状态
@@ -473,7 +473,7 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
         return `  - ${n.name}${bracket}${loc ? ` [Tại: ${loc}]` : ''}`;
       })
       .join('\n');
-    lines.push(`Các nhân vật đã biết khác (không ở bối cảnh hiện tại, chỉ tên và thân phận):\n${brief}`);
+    lines.push(`Các nhân vật đã biết khác (không ở bối cảnh hiện tại, chỉ có tên và thân phận):\n${brief}`);
   }
   return lines.join('\n');
 }
@@ -501,9 +501,9 @@ function fmtItemContext(items: MemItem[], scenes: MemScene[], here: string, loca
   ];
   if (elsewhere.length) {
     const brief = elsewhere
-      .map(i => `  - ${i.name}${typeof i.qty === 'number' ? ` ×${i.qty}` : ''}(Gửi tại: ${oneLine(i.location) || 'một nơi nào đó'})`)
+      .map(i => `  - ${i.name}${typeof i.qty === 'number' ? ` ×${i.qty}` : ''}(cất tại: ${oneLine(i.location) || 'một nơi nào đó'})`)
       .join('\n');
-    blocks.push(`Vật phẩm gửi ở nơi khác (trở về địa điểm tương ứng mới có thông tin đầy đủ):\n${brief}`);
+    blocks.push(`Vật phẩm gửi ở nơi khác (quay lại đúng địa điểm mới có thông tin đầy đủ):\n${brief}`);
   }
   return blocks;
 }
@@ -526,8 +526,8 @@ export function buildTravelDraft(target: MemScene): string {
   if (npcBlock) blocks.push(`Danh sách NPC:\n${npcBlock}`);
 
   return [
-    `Đi đến 「${destination}」, hãy tiếp tục cốt truyện từ sau khi đến nơi.`,
-    `Dưới đây là các ký ức liên quan sau khi đến địa điểm đó, hãy giữ thiết lập nhất quán:\n${blocks.join('\n')}`,
+    `Đi tới 「${destination}」, hãy tiếp tục cốt truyện từ lúc đã tới nơi.`,
+    `Dưới đây là các ký ức liên quan sau khi tới địa điểm đó, hãy giữ thiết lập nhất quán:\n${blocks.join('\n')}`,
   ].join('\n\n');
 }
 
@@ -548,9 +548,9 @@ export function buildStateInjectionText(): string {
   if (memory.state.time) {
     // 周几只在标准公历带年份时有(weekdayLabel 自带门槛),古风/架空时间不标
     const wd = weekdayLabel(memory.state.time);
-    st.push(`Thời gian hiện tại:${memory.state.time}${wd ? ` (${wd})` : ''}`);
+    st.push(`Thời gian hiện tại: ${memory.state.time}${wd ? ` (${wd})` : ''}`);
   }
-  if (memory.state.location) st.push(`Địa điểm hiện tại:${oneLine(memory.state.location)}`);
+  if (memory.state.location) st.push(`Địa điểm hiện tại: ${oneLine(memory.state.location)}`);
 
   // 互动局势卡:衔接当下场面。tension/将发生仅作隐性氛围约束,明确告知勿点破——防过度提及。
   const focus = memory.state.sceneFocus;
@@ -559,8 +559,8 @@ export function buildStateInjectionText(): string {
     const who = focus.participants.map(oneLine).filter(Boolean).join('、');
     if (who) bits.push(`Có mặt: ${who}`);
     if (focus.currentFocus) bits.push(`Tiêu điểm hiện tại: ${oneLine(focus.currentFocus)}`);
-    if (focus.tension) bits.push(`Sức căng tương tác: ${oneLine(focus.tension)} (ràng buộc bầu không khí ngầm: thể hiện tự nhiên là đủ, đừng nói toạc ra hay nhắc lại nhiều lần)`);
-    if (focus.pendingBeat) bits.push(`Sắp xảy ra: ${oneLine(focus.pendingBeat)} (chuyển tiếp tự nhiên là đủ, đừng thúc đẩy gượng ép)`);
+    if (focus.tension) bits.push(`Sức căng tương tác: ${oneLine(focus.tension)} (ràng buộc bầu không khí ngầm: chỉ cần thể hiện tự nhiên, đừng nói toạc ra hay nhắc đi nhắc lại)`);
+    if (focus.pendingBeat) bits.push(`Sắp xảy ra: ${oneLine(focus.pendingBeat)} (chỉ cần chuyển tiếp tự nhiên, đừng đẩy tới một cách gượng ép)`);
     st.push(`[Cục diện tương tác hiện tại]\n${bits.join('\n')}`);
   }
 
@@ -570,7 +570,7 @@ export function buildStateInjectionText(): string {
     const picked = selectLifeDetailsForInjection(memory.lifeDetails, recentContextText(), memory.state.time, calculateRelativeDays);
     if (picked.length) {
       const lines = picked.map(d => `- ${oneLine(d.text)}`);
-      st.push(`[Chi tiết đời sống của nhân vật chính]\n${lines.join('\n')}\n(chỉ tham khảo khi liên quan tự nhiên đến cuộc hội thoại hiện tại; đừng nhắc lại từng mục, đừng cố ý đề cập, không dùng đến thì bỏ qua)`);
+      st.push(`[Chi tiết đời sống của nhân vật chính]\n${lines.join('\n')}\n(chỉ tham khảo khi liên quan tự nhiên tới đoạn hội thoại hiện tại; đừng nhắc lại từng mục, đừng cố tình đề cập, không dùng tới thì bỏ qua)`);
     }
   }
 
@@ -603,12 +603,12 @@ export function buildStateInjectionText(): string {
   const openPlans = memory.plans
     .filter(p => p.status === 'open')
     .map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime }));
-  st.push(`Kế hoạch/huyền niệm chưa hoàn tất:\n${fmtPlans(openPlans)}`);
+  st.push(`Kế hoạch/huyền niệm chưa kết thúc:\n${fmtPlans(openPlans)}`);
 
   // 近期已完成的计划/悬念:防 AI 把刚了结的当未完成又去推进。与副API摘要同口径,只差截止点
   // (这里用全量 memory.plans;副API用 deriveMemory(chat, beforeIndex).plans)。
   const recentResolved = selectRecentResolvedPlans(memory.plans, apiSettings.recentResolvedPlansCount);
-  if (recentResolved.length) st.push(`Gần đây đã hoàn tất (đã kết án, kèm cách thức/lý do hoàn tất; không thúc đẩy hay ghi lặp lại như việc chưa hoàn thành):\n${fmtResolvedPlans(recentResolved)}`);
+  if (recentResolved.length) st.push(`Gần đây đã kết thúc (đã khép lại, kèm cách kết thúc/lý do; đừng coi là còn dang dở mà đẩy tiếp hay ghi lặp):\n${fmtResolvedPlans(recentResolved)}`);
 
   // 自定义变量:发当前状态 + 各字段「含义」给主模型(帮它理解并保持数值/设定连贯),明确框定为只读。
   // ⚠️ 绝不注入「变化规则」(rule)——那是给副API摘要用的「如何增删改」指令(含 set/assign 命令语法);
@@ -619,8 +619,8 @@ export function buildStateInjectionText(): string {
     .join('\n\n');
   const hasVarState = Object.keys(memory.vars).length > 0;
   if (hasVarState) {
-    let block = `Biến số tùy chỉnh (trạng thái hiện tại, tham khảo chỉ đọc - nghiêm cấm lặp lại, liệt kê hay xuất các biến số/lệnh này trong cốt truyện):\n${renderVarsState(memory.vars)}`;
-    if (varMeaning) block += `\nÝ nghĩa biến số (chỉ giúp bạn hiểu giá trị bên trên, không được xuất ra):\n${varMeaning}`;
+    let block = `Biến số tùy chỉnh (trạng thái hiện tại, chỉ đọc tham khảo —— nghiêm cấm nhắc lại, liệt kê hay xuất các biến số/lệnh này trong chính văn):\n${renderVarsState(memory.vars)}`;
+    if (varMeaning) block += `\nÝ nghĩa biến số (chỉ để bạn hiểu các giá trị ở trên, đừng xuất ra):\n${varMeaning}`;
     st.push(block);
   }
 

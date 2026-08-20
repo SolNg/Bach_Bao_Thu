@@ -8,8 +8,8 @@ import { computed, ref } from 'vue';
 
 const newName = ref('');
 
-// 物品/Kế hoạch是从叶子摘要重放出来的派生数据,手动操作写入「最新一条Có效叶子」。
-// 没Có任何Có效叶子时Không có处挂载,禁止手动Thêm。
+// 物品/计划是从叶子摘要重放出来的派生数据,手动操作写入「最新一条有效叶子」。
+// 没有任何有效叶子时无处挂载,禁止手动添加。
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
 
 function addItem() {
@@ -25,11 +25,11 @@ function removeItem(id: string) {
   appendOpToLatestLeaf({ items: { remove: [it.name] } });
 }
 
-/* —— Chỉnh sửa弹窗:改名/Số lượng/Mô tả。Số lượng留空=维持(update Không có法清空,清空Số lượng请删后重建) —— */
+/* —— 编辑弹窗:改名/数量/描述。数量留空=维持(update 无法清空,清空数量请删后重建) —— */
 interface ItemEditing {
   oldName: string;
   name: string;
-  qty: string; // 文本承载,空=不改Số lượng
+  qty: string; // 文本承载,空=不改数量
   desc: string;
   carried: boolean; // 是否随身
   location: string; // 非随身时的存放地
@@ -54,11 +54,11 @@ function cancelEdit() {
 function saveEdit() {
   const e = editing.value;
   if (!e || !e.name.trim()) return;
-  // qty 用 String() 兜底:type="number" 的 v-model 会把Giá trị转成 number(Vue 对 number input 的Mặc định行为),
-  // 直接 .trim() 会因「number Không có trim」抛错 → saveEdit 中断、弹窗不关(表现为点保存没反应)。
+  // qty 用 String() 兜底:type="number" 的 v-model 会把值转成 number(Vue 对 number input 的默认行为),
+  // 直接 .trim() 会因「number 无 trim」抛错 → saveEdit 中断、弹窗不关(表现为点保存没反应)。
   const qtyStr = String(e.qty).trim();
   const qty = qtyStr === '' ? undefined : Number(qtyStr);
-  // 随身 → 清空存放地;非随身 → 用填写的Địa điểm
+  // 随身 → 清空存放地;非随身 → 用填写的地点
   editItem(e.oldName, {
     name: e.name,
     qty: qty !== undefined && Number.isFinite(qty) ? qty : undefined,
@@ -73,14 +73,14 @@ function saveEdit() {
 <template>
   <section class="bbs-page">
     <h2 class="bbs-title bbs-title-sub">Vật phẩm</h2>
-    <SummaryOnlyNotice subject="Danh sách vật phẩm và biến động" />
+    <SummaryOnlyNotice subject="danh sách vật phẩm và biến động" />
 
     <div class="bbs-additem">
       <input
         v-model="newName"
         class="bbs-input"
         type="text"
-        :placeholder="hasLeaf ? 'Thêm vật phẩm thủ công...' : 'Cần có tóm tắt trước để thêm thủ công'"
+        :placeholder="hasLeaf ? 'Thêm vật phẩm thủ công…' : 'Cần có tóm tắt trước mới thêm thủ công được'"
         :disabled="!hasLeaf"
         @keydown.enter="addItem"
       />
@@ -100,7 +100,7 @@ function saveEdit() {
             </span>
           </div>
           <span class="bbs-item-acts">
-            <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openEdit(it.id)">
+            <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(it.id)">
               <Icon name="edit" />
             </button>
             <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="removeItem(it.id)">
@@ -114,14 +114,14 @@ function saveEdit() {
 
     <div v-else class="bbs-empty">
       <span class="bbs-empty-icon"><Icon name="items" /></span>
-      <p>Tạm thời trống rỗng. Vật phẩm nhận được khi tóm tắt sẽ tự động ghi lại, cũng có thể thêm thủ công.</p>
+      <p>Hiện chưa có gì. Vật phẩm ghi nhận được khi tóm tắt sẽ tự vào đây, bạn cũng có thể tự thêm.</p>
     </div>
 
-    <!-- Chỉnh sửa弹窗:Teleport 出滚动容器,见 ModalMask -->
+    <!-- 编辑弹窗:Teleport 出滚动容器,见 ModalMask -->
     <ModalMask :open="!!editing" @close="cancelEdit">
-      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa vật phẩm">
+      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa vật phẩm">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa vật phẩm</span>
+          <span class="bbs-modal-title">Sửa vật phẩm</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
@@ -130,15 +130,15 @@ function saveEdit() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Số lượng (để trống = không đếm)</span>
-          <input v-model="editing.qty" class="bbs-input" type="number" min="0" placeholder="Để trống sẽ không hiển thị số lượng" />
+          <input v-model="editing.qty" class="bbs-input" type="number" min="0" placeholder="Bỏ trống thì không hiện số lượng" />
         </label>
         <label class="bbs-modal-field bbs-modal-check">
           <input v-model="editing.carried" type="checkbox" />
-          <span class="bbs-modal-label">Mang theo người (bỏ chọn để chỉ định nơi lưu trữ)</span>
+          <span class="bbs-modal-label">Mang theo người (bỏ chọn để chỉ định nơi cất giữ)</span>
         </label>
         <label v-if="!editing.carried" class="bbs-modal-field">
-          <span class="bbs-modal-label">Nơi lưu trữ</span>
-          <input v-model="editing.location" class="bbs-input" type="text" placeholder="Ví dụ: Kho vũ khí, Trong nhà" />
+          <span class="bbs-modal-label">Nơi cất giữ</span>
+          <input v-model="editing.location" class="bbs-input" type="text" placeholder="Ví dụ: kho vũ khí, ở nhà" />
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Mô tả</span>
@@ -188,7 +188,7 @@ function saveEdit() {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  min-width: 0; /* 允许长Tên在 flex 内收缩换行,不挤压操作按钮 */
+  min-width: 0; /* 允许长名字在 flex 内收缩换行,不挤压操作按钮 */
   flex: 1;
 }
 .bbs-item-name {
@@ -214,8 +214,8 @@ function saveEdit() {
   gap: 3px;
   font-size: 12px;
   color: var(--bbs-ink-muted);
-  min-width: 0; /* 长地名时本标签收缩并截断,不把Tên vật phẩm挤换行 */
-  flex: 1 1 auto; /* 占据Tên/Số lượng之后的剩余宽度;过长则在自身范围内省略 */
+  min-width: 0; /* 长地名时本标签收缩并截断,不把物品名挤换行 */
+  flex: 1 1 auto; /* 占据名字/数量之后的剩余宽度;过长则在自身范围内省略 */
 }
 .bbs-item-loc-text {
   overflow: hidden;
@@ -233,8 +233,8 @@ function saveEdit() {
   align-items: center;
   gap: 2px;
 }
-/* PC(支持 hover)上操作按钮Mặc định隐藏,悬停整行才浮现,列表更干净;
-   触屏Không có hover,保持常驻(否则手机点不出来)。 */
+/* PC(支持 hover)上操作按钮默认隐藏,悬停整行才浮现,列表更干净;
+   触屏无 hover,保持常驻(否则手机点不出来)。 */
 @media (hover: hover) {
   .bbs-item-acts {
     opacity: 0;

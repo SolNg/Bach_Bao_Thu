@@ -48,8 +48,8 @@ const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: no
  * 语义更清晰(计划=角色的打算,悬念=未解的谜团),也和下方「摘要」并列成三区。 */
 const newKind = ref<'plan' | 'suspense'>('plan');
 const newContent = ref('');
-const newTargetTime = ref(''); // 手动ThêmKế hoạch时的Tùy chọn目标Thời gian(故事内Thời gian)
-// 手动Thêm是低频操作:用弹窗承载,平时只露一个小「+」按钮,不占版面。
+const newTargetTime = ref(''); // 手动添加计划时的可选目标时间(故事内时间)
+// 手动添加是低频操作:用弹窗承载,平时只露一个小「+」按钮,不占版面。
 const composerOpen = ref(false);
 const contentInput = ref<HTMLTextAreaElement | null>(null);
 // 从对应区的「+」进入:预选好类型省一步(弹窗内仍可切换)。
@@ -65,7 +65,7 @@ function openComposer(kind: 'plan' | 'suspense') {
 function closeComposer() {
   composerOpen.value = false;
 }
-// Kế hoạch/Huyền niệm只展示「进行中」。点Xóa即Xóa bỏ——不再Có「了结/已了结」概念。
+// 计划/悬念只展示「进行中」。点删除即移除——不再有「了结/已了结」概念。
 const openPlans = computed(() => memory.plans.filter(p => p.status === 'open'));
 // 按类型拆两栏:非 suspense 归计划(含旧数据 kind 缺省的情况),suspense 归悬念。
 const plansOnly = computed(() => openPlans.value.filter(p => p.kind !== 'suspense'));
@@ -114,12 +114,12 @@ const foldGroups = computed(() => [
   {
     kind: 'plan' as const, title: 'Kế hoạch', items: plansOnly.value,
     foldable: plansFoldable.value, shown: plansShown.value,
-    empty: 'Chưa có kế hoạch nào. Khi tóm tắt sẽ tự động ghi lại dự định của nhân vật, cũng có thể thêm thủ công tại đây.',
+    empty: 'Chưa có kế hoạch nào. Khi tóm tắt, dự định của nhân vật sẽ được ghi lại tự động, bạn cũng có thể tự thêm ở đây.',
   },
   {
     kind: 'suspense' as const, title: 'Huyền niệm', items: suspenses.value,
     foldable: suspenseFoldable.value, shown: suspenseShown.value,
-    empty: 'Chưa có huyền niệm nào. Những bí ẩn, việc chưa giải trong truyện sẽ được ghi tại đây.',
+    empty: 'Chưa có huyền niệm nào. Những bí ẩn được gài trong truyện và các việc chưa ngã ngũ sẽ được ghi ở đây.',
   },
 ]);
 
@@ -138,7 +138,7 @@ function planFloor(planId: string): number | undefined {
 function addPlan() {
   const content = newContent.value.trim();
   if (!content) return;
-  // 创建Thời gian用当前已知故事Thời gian(没Có就留空);目标Thời gian仅Kế hoạch可填,用户填了才带上
+  // 创建时间用当前已知故事时间(没有就留空);目标时间仅计划可填,用户填了才带上
   const createdTime = memory.state.time?.trim() || undefined;
   const targetTime = newKind.value === 'plan' ? newTargetTime.value.trim() || undefined : undefined;
   if (!appendOpToLatestLeaf({ plans: { add: [{ kind: newKind.value, content, createdTime, targetTime }] } })) return;
@@ -150,7 +150,7 @@ function removePlan(id: string) {
   appendOpToLatestLeaf({ plans: { remove: [id] } });
 }
 
-/* —— Chỉnh sửaKế hoạch/Huyền niệm(弹窗)—— */
+/* —— 编辑计划/悬念(弹窗)—— */
 const editingPlan = ref<{ id: string; kind: 'plan' | 'suspense'; content: string; createdTime: string; targetTime: string } | null>(null);
 function openPlanEdit(p: { id: string; kind: 'plan' | 'suspense'; content: string; createdTime?: string; targetTime?: string }) {
   editingPlan.value = {
@@ -170,7 +170,7 @@ function savePlanEdit() {
   editPlan(e.id, {
     content: e.content,
     createdTime: e.createdTime,
-    // 目标Thời gian仅Kế hoạchCó意义;Huyền niệm保持空
+    // 目标时间仅计划有意义;悬念保持空
     targetTime: e.kind === 'plan' ? e.targetTime : '',
   });
   refreshInjection();
@@ -211,7 +211,7 @@ function clearFocus() {
 }
 
 /* ============ 未摘要楼层 ============
- * derivedMeta.pendingFloors = AI 楼且Không cóCó效叶子,由旧到新;此处倒序展示(新楼在前)。 */
+ * derivedMeta.pendingFloors = AI 楼且无有效叶子,由旧到新;此处倒序展示(新楼在前)。 */
 const pendingFloors = computed(() => [...derivedMeta.pendingFloors].sort((a, b) => b - a));
 const summarizingFloor = computed<number | null>(() => {
   // derivedMeta.rev 让切聊天后的 computed 重新核对当前 chatId。
@@ -227,11 +227,11 @@ function summarizeOne(floor: number) {
   void summarizeFloor(floor);
 }
 
-/* ============ Bổ sung tóm tắt hàng loạt ============
- * 把所Có未摘楼层按Nội dung量分块、逐块串行补摘:省 token(固定上下文按块分摊)+ 减请求数。
- * 先弹确认(显示待摘楼数),执行中显示进度 + 可Hủy bỏ(块边界生效)。
+/* ============ 批量补摘 ============
+ * 把所有未摘楼层按内容量分块、逐块串行补摘:省 token(固定上下文按块分摊)+ 减请求数。
+ * 先弹确认(显示待摘楼数),执行中显示进度 + 可取消(块边界生效)。
  * 运行状态读 engine 的 batchState 单例(非组件本地 ref):关掉柏宝书窗口再重开,
- * 进度条与Hủy bỏ按钮能恢复——因为任务在 engine 里继续跑,关窗不Hủy bỏ。 */
+ * 进度条与取消按钮能恢复——因为任务在 engine 里继续跑,关窗不取消。 */
 const batchConfirmOpen = ref(false);
 
 function openBatchConfirm() {
@@ -249,12 +249,12 @@ function runBatchBackfill() {
 }
 
 /* ============ 立即总结 ============
- * 手动触发一次「检测是否达阈Giá trị → 达到就总结(可连锁多层)」。结果用一句临时提示反馈。 */
+ * 手动触发一次「检测是否达阈值 → 达到就总结(可连锁多层)」。结果用一句临时提示反馈。 */
 const resummaryRunning = ref(false);
 const resummaryHint = ref('');
 let resummaryHintTimer: ReturnType<typeof setTimeout> | null = null;
 
-// 总结节奏:实际约每「Số tin nhắn AI gần đây giữ lại + Số tin nhắn AI mỗi lần tổng kết」楼总结一次——
+// 总结节奏:实际约每「保留最近 AI 消息数 + 每次总结 AI 消息数」楼总结一次——
 // 最近 keepRecent 条发全文不摘,更早的摘成叶子,叶子攒够 leafBatchThreshold 条压一次总结。
 // 阈值关闭(<2)时不显示节奏句。
 const resummaryEvery = computed(() => (Math.max(0, apiSettings.keepRecent) + apiSettings.leafBatchThreshold + apiSettings.leafKeepRecent) * 2);
@@ -276,15 +276,15 @@ async function doResummarize() {
   resummaryHint.value = '';
   try {
     const made = await resummarizeNow();
-    // Có报错优先显示错误(如未指派总结Kênh);否则按生成条数给反馈
+    // 有报错优先显示错误(如未指派总结渠道);否则按生成条数给反馈
     if (engineState.lastError) {
       resummaryHint.value = '';
     } else if (made > 0) {
       resummaryHint.value = `Đã tạo ${made} tổng kết`;
     } else {
-      // 未达阈Giá trị:补一句动态节奏,告诉用户大概每多少楼总结一次
-      const cadence = showCadence.value ? `, khoảng ${resummaryEvery.value} tầng tổng kết 1 lần` : '';
-      resummaryHint.value = `Hiện chưa đạt ngưỡng tổng kết tóm tắt${cadence}`;
+      // 未达阈值:补一句动态节奏,告诉用户大概每多少楼总结一次
+      const cadence = showCadence.value ? `, khoảng mỗi ${resummaryEvery.value} tầng tổng kết một lần` : '';
+      resummaryHint.value = `Hiện chưa có tóm tắt nào đạt ngưỡng tổng kết${cadence}`;
     }
   } finally {
     resummaryRunning.value = false;
@@ -296,14 +296,14 @@ async function doResummarize() {
 /* ============ 摘要列表(下方)============ */
 /**
  * 平铺展示行:搜索(全森林命中平铺)与选择(根 + 复选框)两视图用。
- * Mặc định视图(根 + 逐层展开)改由递归组件 SummaryNode 直接渲染,不经此结构。
+ * 默认视图(根 + 逐层展开)改由递归组件 SummaryNode 直接渲染,不经此结构。
  */
 interface DisplayRow extends SummaryRow {
-  isChild: boolean; // 搜索命中的深层(已压缩)节点:只读,不给Chỉnh sửa/XóaKhóa
+  isChild: boolean; // 搜索命中的深层(已压缩)节点:只读,不给编辑/删除键
 }
 
 /**
- * 完整森林视图(byId):所Có**Có效**叶子(stale=false)+ 全部压缩节点。
+ * 完整森林视图(byId):所有**有效**叶子(stale=false)+ 全部压缩节点。
  * ⚠️ 必须走 derivedMeta 而非直接扫 chat:chat 非 reactive,UI 要变更须经 derivedMeta。
  * 展开(取 comp 的 childIds)与搜索(遍历全部节点,含已压缩的深层)都从这里取。
  */
@@ -332,7 +332,7 @@ const byId = computed<Map<string, ViewNode>>(() => {
   return m;
 });
 
-/** 递归解析某节点覆盖的叶子楼层集合(comp 取全部后代Có效叶子;失效 child 取不到则跳过)。 */
+/** 递归解析某节点覆盖的叶子楼层集合(comp 取全部后代有效叶子;失效 child 取不到则跳过)。 */
 function nodeFloors(n: ViewNode, map: Map<string, ViewNode>): [number, number] {
   const acc: number[] = [];
   const seen = new Set<string>();
@@ -374,7 +374,7 @@ function toRow(n: ViewNode, map: Map<string, ViewNode>): SummaryRow {
   };
 }
 
-/** 根节点(倒序:楼层越靠后越在上面),供Mặc định视图与选择视图。 */
+/** 根节点(倒序:楼层越靠后越在上面),供默认视图与选择视图。 */
 const rootNodes = computed<ViewNode[]>(() => {
   const map = byId.value;
   const referenced = new Set<string>();
@@ -388,7 +388,7 @@ const rootNodes = computed<ViewNode[]>(() => {
 /* ---- 视图态:展开 / 搜索 / 选择(三者互斥,均为临时 UI 态,不持久化) ---- */
 const expanded = ref<Set<string>>(new Set()); // 已展开的 comp id
 const searchQuery = ref('');
-// 搜索框Mặc định收起,点工具行放大镜才展开——平时不占版面。收起即清空搜索词。
+// 搜索框默认收起,点工具行放大镜才展开——平时不占版面。收起即清空搜索词。
 const searchOpen = ref(false);
 const searchInput = ref<HTMLInputElement | null>(null);
 const selectMode = ref(false);
@@ -406,7 +406,7 @@ function closeImportHistory() {
 
 function openImportHistory() {
   if (memory.summaries.some(s => s.imported)) {
-    toast('Cuộc trò chuyện hiện tại đã có một lịch sử nhập; hãy chỉnh sửa trực tiếp hoặc xóa rồi nhập lại', 'warning');
+    toast('Cuộc trò chuyện này đã có một lịch sử đã nhập; hãy sửa trực tiếp hoặc xóa rồi nhập lại', 'warning');
     return;
   }
   const chat = getContext()?.chat ?? [];
@@ -415,7 +415,7 @@ function openImportHistory() {
     if (isAiFloor(chat[i])) { lastAi = i; break; }
   }
   if (lastAi < 0) {
-    toast('Cuộc trò chuyện hiện tại không có tầng cốt truyện AI nào để tiếp quản', 'warning');
+    toast('Cuộc trò chuyện này không có tầng cốt truyện AI nào để tiếp quản', 'warning');
     return;
   }
   importHistoryText.value = '';
@@ -428,7 +428,7 @@ async function saveImportedHistory() {
   const text = importHistoryText.value.trim();
   const floor = Number(importHistoryFloor.value);
   if (!text) {
-    toast('Vui lòng dán nội dung tổng kết cũ trước', 'warning');
+    toast('Hãy dán nội dung tổng kết cũ vào trước', 'warning');
     return;
   }
   if (!Number.isInteger(floor) || floor < 0 || floor > importHistoryMaxFloor.value) {
@@ -437,11 +437,11 @@ async function saveImportedHistory() {
   }
   const chat = getContext()?.chat ?? [];
   if (!isAiFloor(chat[floor])) {
-    toast('Tầng kết thúc bao phủ phải là một tầng cốt truyện AI, tránh ẩn nhầm tin nhắn người dùng chưa được phản hồi', 'warning');
+    toast('Tầng kết thúc bao phủ phải là một tầng cốt truyện AI, để tránh ẩn nhầm tin nhắn người dùng chưa được phản hồi', 'warning');
     return;
   }
   if (memory.summaries.some(s => s.imported)) {
-    toast('Cuộc trò chuyện hiện tại đã có lịch sử nhập, không nhập trùng lặp', 'warning');
+    toast('Cuộc trò chuyện này đã có lịch sử đã nhập, không nhập trùng lại', 'warning');
     return;
   }
   // 不静默覆盖柏宝书已经做过的逐楼摘要:重叠时两套叙事会同时进入上下文,应由用户先处理边界。
@@ -476,7 +476,7 @@ const searching = computed(() => searchQuery.value.trim().length > 0);
 
 function openSearch() {
   searchOpen.value = true;
-  // 非触屏自动聚焦;触屏不聚焦避免立刻弹输入法(与ThêmKế hoạch弹窗同款取舍)
+  // 非触屏自动聚焦;触屏不聚焦避免立刻弹输入法(与添加计划弹窗同款取舍)
   if (!isTouch) void nextTick(() => searchInput.value?.focus());
 }
 function closeSearch() {
@@ -515,14 +515,14 @@ function buildSearchRows(): DisplayRow[] {
       if (t && t.toLowerCase().includes(qLower)) hit = true;
     }
     if (!hit) continue;
-    // 命中的根行可Chỉnh sửa/Xóa;已被压缩的深层节点只读(展开语义一致,避免误删祖先链)
+    // 命中的根行可编辑/删除;已被压缩的深层节点只读(展开语义一致,避免误删祖先链)
     const isRoot = rootIdSet.has(n.id);
     rows.push({ ...base, isChild: !isRoot });
   }
   return rows.sort((a, b) => b.floorHi - a.floorHi);
 }
 
-/** 平铺视图行:搜索命中平铺 / 选择态的根;Mặc định视图不走这里(由 SummaryNode 递归渲染)。 */
+/** 平铺视图行:搜索命中平铺 / 选择态的根;默认视图不走这里(由 SummaryNode 递归渲染)。 */
 const visibleRows = computed<DisplayRow[]>(() => {
   if (searching.value) return buildSearchRows();
   const map = byId.value;
@@ -548,11 +548,11 @@ function highlightParts(text: string): Array<{ t: string; hit: boolean }> {
   return parts.length ? parts : [{ t: text, hit: false }];
 }
 
-/* ---- 选择模式:进出、勾选、连续性约束、Gộp ---- */
+/* ---- 选择模式:进出、勾选、连续性约束、合并 ---- */
 function enterSelectMode() {
   selectMode.value = true;
   selectedIds.value = new Set();
-  expanded.value = new Set(); // 折叠所Có展开,只操作根
+  expanded.value = new Set(); // 折叠所有展开,只操作根
 }
 function exitSelectMode() {
   selectMode.value = false;
@@ -586,7 +586,7 @@ const selectedRootIndexes = computed<number[]>(() => {
   roots.forEach((n, i) => { if (selectedIds.value.has(n.id)) idxs.push(i); });
   return idxs;
 });
-/** 是否可Gộp:选中 ≥2 且在根序列里连续(Không có跳选) */
+/** 是否可合并:选中 ≥2 且在根序列里连续(无跳选) */
 const canMerge = computed(() => {
   const idxs = selectedRootIndexes.value;
   if (idxs.length < 2) return false;
@@ -632,7 +632,7 @@ async function runMerge() {
       exitSelectMode();
     } else if (res.error) {
       // 失败时保留选择。早退分支(未生效/正忙/不连续等)不走引擎的 try/catch,
-      // 不会写 engineState.lastError,故这里主动弹 toast,避免「Không có事发生、Không có报错」。
+      // 不会写 engineState.lastError,故这里主动弹 toast,避免「无事发生、无报错」。
       toast(res.error, 'warning');
     }
   } finally {
@@ -697,22 +697,22 @@ function rowTime(r: SummaryRow): string {
   if (r.timeStart || r.timeEnd) return formatRange(r.timeStart, r.timeEnd);
   return r.timeLabel ? compactTimeLabel(r.timeLabel) : '';
 }
-/** 行的相对Thời gian前缀(如「昨天·周三」):仅叶子(单楼摘要)显示;总结跨多楼、相对Thời gianKhông có意义,返回空串 */
+/** 行的相对时间前缀(如「昨天·周三」):仅叶子(单楼摘要)显示;总结跨多楼、相对时间无意义,返回空串 */
 function rowRelative(r: SummaryRow): string {
   if (r.kind !== 'leaf') return '';
   const event = r.timeEnd || r.timeStart || (r.timeLabel ? splitTimeLabel(r.timeLabel).end : '') || '';
-  // 周几并入相对前缀(标准公历带年份才Có);与注入端口径一致
+  // 周几并入相对前缀(标准公历带年份才有);与注入端口径一致
   return [relativeTimeLabel(event, derivedMeta.latestStoryTime), weekdayLabel(event)].filter(Boolean).join('·');
 }
 
-// 当前Thời gian:优先读正文标签实时算出的「故事内最新Thời gian」(不受最新楼是否已摘影响);
-// 取不到再回退派生的 state.time(老数据/Không có标签场景)。修掉「最新楼未摘时显示旧Thời gian」的问题。
+// 当前时间:优先读正文标签实时算出的「故事内最新时间」(不受最新楼是否已摘影响);
+// 取不到再回退派生的 state.time(老数据/无标签场景)。修掉「最新楼未摘时显示旧时间」的问题。
 const currentTime = computed(() => derivedMeta.latestStoryTime || memory.state.time);
-/** 当前Thời gian的周几(仅标准公历带年份才Có);展示用 */
+/** 当前时间的周几(仅标准公历带年份才有);展示用 */
 const currentWeekday = computed(() => weekdayLabel(currentTime.value));
 
 function levelLabel(level: number, imported = false): string {
-  if (imported) return 'Lịch sử nhập';
+  if (imported) return 'Lịch sử đã nhập';
   if (level === 0) return 'Tóm tắt';
   return `Tổng kết L${level}`;
 }
@@ -724,17 +724,17 @@ function floorLabel(r: SummaryRow): string {
 
 async function onDelete(r: SummaryRow) {
   if (r.kind === 'leaf') {
-    if (!confirm('Xóa tóm tắt này? Các thay đổi vật phẩm, kế hoạch, thời gian/địa điểm sẽ được tính lại theo các tóm tắt còn lại (có thể hoàn tác); tổng kết chứa nó cũng sẽ bị xóa. Tầng gốc vẫn giữ ẩn.')) return;
+    if (!confirm('Xóa tóm tắt này? Các thay đổi về vật phẩm, kế hoạch, thời gian và địa điểm do nó mang lại sẽ được tính lại theo các tóm tắt còn lại (có thể bị lùi về trước); tổng kết chứa nó cũng sẽ bị xóa theo. Tầng chính văn vẫn giữ trạng thái ẩn.')) return;
     if (typeof r.msgIndex === 'number') deleteLeafAt(r.msgIndex);
   } else {
     if (r.imported) {
-      if (!confirm('Xóa lịch sử nhập này? Các tầng cũ mà nó tiếp quản sẽ hiển thị lại và trở về trạng thái chờ tóm tắt; nội dung thế giới thư gốc không bị ảnh hưởng.')) return;
+      if (!confirm('Xóa lịch sử đã nhập này? Các tầng cũ mà nó tiếp quản sẽ hiện lại và trở về trạng thái chờ tóm tắt; nội dung World Info gốc không bị ảnh hưởng.')) return;
       invalidateSummaryAncestors(r.id);
       recomputeDerived();
       await syncHiddenNow(true);
       return;
     }
-    if (!confirm('Xóa tổng kết này? Các tóm tắt tầng dưới được nó thu thập sẽ mở rộng lại, vật phẩm/kế hoạch không bị ảnh hưởng.')) return;
+    if (!confirm('Xóa tổng kết này? Các tóm tắt tầng dưới bị nó thu nhận sẽ bung ra trở lại, vật phẩm/kế hoạch... không bị ảnh hưởng.')) return;
     deleteSummary(r.id);
   }
   refreshInjection();
@@ -756,7 +756,7 @@ function isNested(id: string): boolean {
 
 function openEdit(r: SummaryRow) {
   if (r.kind === 'leaf' && typeof r.msgIndex === 'number') {
-    // 旧数据Không có timeStart/timeEnd 时,从已固化的 timeLabel 拆出起止填入
+    // 旧数据无 timeStart/timeEnd 时,从已固化的 timeLabel 拆出起止填入
     const fb = !r.timeStart && !r.timeEnd ? splitTimeLabel(r.timeLabel) : {};
     editing.value = {
       kind: 'leaf',
@@ -802,7 +802,7 @@ provide(SUMMARY_CTX, {
             class="bbs-add-mini"
             type="button"
             :disabled="!hasLeaf"
-            :title="hasLeaf ? 'Tự viết thẻ cục diện' : 'Cần có tóm tắt trước mới viết thủ công được'"
+            :title="hasLeaf ? 'Tự viết thẻ cục diện' : 'Cần có tóm tắt trước mới tự viết được'"
             @click="openFocusEdit"
           >
             <Icon name="edit" />
@@ -821,7 +821,7 @@ provide(SUMMARY_CTX, {
               class="bbs-plan-act"
               type="button"
               :disabled="!hasLeaf"
-              :title="hasLeaf ? 'Sửa thẻ cục diện thủ công' : 'Cần có tóm tắt trước mới sửa thủ công được'"
+              :title="hasLeaf ? 'Tự sửa thẻ cục diện' : 'Cần có tóm tắt trước mới tự sửa được'"
               @click="openFocusEdit"
             >
               <Icon name="edit" />
@@ -854,12 +854,12 @@ provide(SUMMARY_CTX, {
           </div>
         </dl>
       </article>
-      <p v-else class="bbs-plan-empty">Chưa có thẻ cục diện. Khi màn diễn thay đổi thực chất, tóm tắt sẽ tự cập nhật, cũng có thể nhấn bút chì phía trên để tự viết.</p>
+      <p v-else class="bbs-plan-empty">Chưa có thẻ cục diện. Khi màn diễn thay đổi thực chất, tóm tắt sẽ tự cập nhật, bạn cũng có thể nhấn bút chì phía trên để tự viết.</p>
     </div>
 
     <!-- 局势卡编辑弹窗 -->
     <ModalMask :open="!!editingFocus" @close="cancelFocusEdit">
-      <div v-if="editingFocus" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa thẻ cục diện">
+      <div v-if="editingFocus" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa thẻ cục diện">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">Thẻ cục diện trước mắt</span>
           <button class="bbs-summary-act" type="button" title="Đóng" @click="cancelFocusEdit"><Icon name="close" /></button>
@@ -897,7 +897,7 @@ provide(SUMMARY_CTX, {
           :class="{ 'is-static': !g.foldable }"
           :disabled="!g.foldable"
           :aria-expanded="g.shown"
-          :title="g.foldable ? (g.shown ? `Thu gọn ${g.title}` : `Mở rộng ${g.title}`) : ''"
+          :title="g.foldable ? (g.shown ? `Thu gọn ${g.title}` : `Bung ${g.title}`) : ''"
           @click="toggleFold(g.kind)"
         >
           <Icon v-if="g.foldable" name="chevron" class="bbs-fold-caret" :class="{ 'is-collapsed': !g.shown }" />
@@ -924,7 +924,7 @@ provide(SUMMARY_CTX, {
                 <span class="bbs-plan-kind" :class="p.kind">{{ p.kind === 'suspense' ? 'Huyền niệm' : 'Kế hoạch' }}</span>
                 <span v-if="planFloor(p.id) !== undefined" class="bbs-plan-floor">#{{ planFloor(p.id) }}</span>
                 <span class="bbs-plan-acts">
-                  <button class="bbs-plan-act" type="button" title="Chỉnh sửa" @click="openPlanEdit(p)"><Icon name="edit" /></button>
+                  <button class="bbs-plan-act" type="button" title="Sửa" @click="openPlanEdit(p)"><Icon name="edit" /></button>
                   <button class="bbs-plan-act bbs-plan-del" type="button" title="Xóa" @click="removePlan(p.id)"><Icon name="close" /></button>
                 </span>
               </div>
@@ -951,8 +951,8 @@ provide(SUMMARY_CTX, {
       <div class="bbs-summary-heading">
         <h2 class="bbs-title bbs-title-sub">Tóm tắt</h2>
         <div class="bbs-token-estimate" title="Ước tính theo số byte UTF-8, không gửi yêu cầu tới máy chủ">
-          <span>Tiêm tóm tắt ≈ {{ injectionTokenEstimate.summary }} tokens</span>
-          <span>Tiêm khác ≈ {{ injectionTokenEstimate.other }} tokens</span>
+          <span>Chèn tóm tắt ≈ {{ injectionTokenEstimate.summary }} tokens</span>
+          <span>Chèn khác ≈ {{ injectionTokenEstimate.other }} tokens</span>
         </div>
       </div>
       <div class="bbs-summary-tools">
@@ -963,19 +963,19 @@ provide(SUMMARY_CTX, {
           type="button"
           :class="{ 'is-on': searchOpen }"
           :disabled="!rootNodes.length"
-          :title="searchOpen ? 'Thu gọn tìm kiếm' : 'Tìm kiếm tóm tắt'"
+          :title="searchOpen ? 'Thu gọn ô tìm kiếm' : 'Tìm trong tóm tắt'"
           @click="toggleSearch"
         >
           <Icon name="search" />
         </button>
-        <!-- 选择模式:进/出。选择态下换成「Hoàn tất」,并隐藏立即总结(避免与Gộp撞车) -->
+        <!-- 选择模式:进/出。选择态下换成「完成」,并隐藏立即总结(避免与合并撞车) -->
         <!-- 窄屏收成纯图标(隐藏 .bbs-btn-label),与左侧放大镜同权重,不喧宾夺主 -->
         <button
           v-if="!selectMode"
           class="bbs-btn bbs-btn-sm"
           type="button"
           :disabled="!rootNodes.length || searching"
-          title="Chọn nhiều tóm tắt liên tiếp, gộp thủ công thành một tổng kết"
+          title="Chọn nhiều tóm tắt liên tiếp để tự gộp thành một tổng kết"
           @click="enterSelectMode"
         >
           <Icon name="checklist" /><span class="bbs-btn-label">Chọn nhiều</span>
@@ -984,10 +984,10 @@ provide(SUMMARY_CTX, {
           v-else
           class="bbs-btn bbs-btn-sm"
           type="button"
-          title="Thoát chọn nhiều"
+          title="Thoát chế độ chọn nhiều"
           @click="exitSelectMode"
         >
-          <Icon name="close" /><span class="bbs-btn-label">Hoàn tất</span>
+          <Icon name="close" /><span class="bbs-btn-label">Xong</span>
         </button>
         <button
           v-if="!selectMode"
@@ -1005,7 +1005,7 @@ provide(SUMMARY_CTX, {
           class="bbs-btn bbs-btn-sm bbs-resummary-btn"
           type="button"
           :disabled="resummaryRunning || engineState.running"
-          title="Kiểm tra tóm tắt đạt ngưỡng chưa, nếu đạt sẽ tiến hành tổng kết ngay"
+          title="Kiểm tra xem tóm tắt đã đạt ngưỡng tổng kết chưa, đạt rồi thì tổng kết ngay một lần"
           @click="doResummarize"
         >
           <span v-if="resummaryRunning" class="bbs-pending-spin"></span>
@@ -1024,36 +1024,36 @@ provide(SUMMARY_CTX, {
         v-model="searchQuery"
         class="bbs-input bbs-search-input"
         type="text"
-        placeholder="Tìm nội dung tóm tắt / thời gian, hoặc nhập #số_tầng"
+        placeholder="Tìm trong nội dung tóm tắt / thời gian, hoặc nhập #số_tầng"
         @keydown.esc="closeSearch"
       />
-      <button class="bbs-search-clear" type="button" :title="searching ? 'Xóa trống' : 'Thu gọn tìm kiếm'" @click="searching ? (searchQuery = '') : closeSearch()">
+      <button class="bbs-search-clear" type="button" :title="searching ? 'Xóa trống' : 'Thu gọn ô tìm kiếm'" @click="searching ? (searchQuery = '') : closeSearch()">
         <Icon name="close" />
       </button>
     </div>
 
-    <!-- 未摘要楼层:只列楼层号,点一下单独补摘那一楼;楼层多时可「Bổ sung tóm tắt hàng loạt」 -->
+    <!-- 未摘要楼层:只列楼层号,点一下单独补摘那一楼;楼层多时可「批量补摘」 -->
     <div v-if="pendingFloors.length" class="bbs-pending">
       <div class="bbs-pending-head">
         <span class="bbs-pending-label" :data-count="pendingFloors.length">
           <Icon name="summary" />Tầng chưa tóm tắt
         </span>
-        <!-- Bổ sung tóm tắt hàng loạt:把全部未摘楼层分块串行补完(省 token、减请求);批量进行中显示进度+Hủy bỏ -->
+        <!-- 批量补摘:把全部未摘楼层分块串行补完(省 token、减请求);批量进行中显示进度+取消 -->
         <button
           v-if="!batchState.running"
           class="bbs-btn bbs-btn-sm bbs-batch-btn"
           type="button"
           :disabled="engineState.running || summarizingFloor !== null"
-          title="Bổ sung toàn bộ tầng chưa tóm tắt theo từng lô một lần (tiết kiệm token và nhanh hơn làm từng tầng)"
+          title="Bổ sung hết các tầng chưa tóm tắt theo từng lô trong một lần (tiết kiệm token và nhanh hơn so với làm từng tầng)"
           @click="openBatchConfirm"
         >
-          <Icon name="plans" />Bổ sung tóm tắt hàng loạt
+          <Icon name="plans" />Bổ sung hàng loạt
         </button>
         <span v-else class="bbs-batch-progress">
           <span class="bbs-pending-spin"></span>
-          Đang tóm tắt bù {{ batchState.done }}/{{ batchState.total }}
+          Đang bổ sung {{ batchState.done }}/{{ batchState.total }}
           <button class="bbs-batch-cancel" type="button" :disabled="batchState.cancelRequested" @click="cancelBatchBackfill">
-            {{ batchState.cancelRequested ? 'Đang dừng...' : 'Hủy bỏ' }}
+            {{ batchState.cancelRequested ? 'Đang dừng…' : 'Hủy' }}
           </button>
         </span>
       </div>
@@ -1073,15 +1073,15 @@ provide(SUMMARY_CTX, {
       </div>
     </div>
 
-    <!-- Bổ sung tóm tắt hàng loạt确认弹窗 -->
+    <!-- 批量补摘确认弹窗 -->
     <ConfirmDialog
       v-model:open="batchConfirmOpen"
       title="Bổ sung tóm tắt hàng loạt"
       confirmText="Bắt đầu"
       @confirm="runBatchBackfill"
     >
-      Tổng cộng {{ pendingFloors.length }} tầng chưa tóm tắt, sẽ chia lô theo lượng nội dung để tóm tắt bù tuần tự (tiết kiệm token và nhanh hơn tóm tắt từng tầng).
-      Có thể hủy bỏ bất cứ lúc nào trong quá trình (sẽ dừng lại sau khi hoàn tất lô hiện tại). Tiếp tục?
+      Có tổng cộng {{ pendingFloors.length }} tầng chưa tóm tắt, sẽ chia lô theo khối lượng nội dung rồi bổ sung tuần tự từng lô (tiết kiệm token và nhanh hơn so với làm từng tầng).
+      Trong quá trình chạy có thể hủy bất cứ lúc nào (sẽ dừng sau khi lô hiện tại xong). Tiếp tục?
     </ConfirmDialog>
 
     <!-- 当前状态 -->
@@ -1098,12 +1098,12 @@ provide(SUMMARY_CTX, {
 
     <p v-if="engineState.lastError" class="bbs-error">{{ engineState.lastError }}</p>
 
-    <!-- Mặc định视图:根倒序,逐层展开由 SummaryNode 递归承载(grid 高度过渡,不脱流、Không có闪烁) -->
+    <!-- 默认视图:根倒序,逐层展开由 SummaryNode 递归承载(grid 高度过渡,不脱流、无闪烁) -->
     <div v-if="!searching && !selectMode && rootNodes.length" class="bbs-summary-list">
       <SummaryNode v-for="n in rootNodes" :key="`${n.kind}:${n.id}`" :node="n" :depth="0" />
     </div>
 
-    <!-- 搜索 / 选择视图:平铺列表(Không có逐层展开)。搜索命中含已压缩的深层节点 -->
+    <!-- 搜索 / 选择视图:平铺列表(无逐层展开)。搜索命中含已压缩的深层节点 -->
     <div
       v-else-if="visibleRows.length"
       class="bbs-summary-list"
@@ -1133,14 +1133,14 @@ provide(SUMMARY_CTX, {
         </span>
         <div class="bbs-summary-main">
           <header class="bbs-summary-meta">
-            <!-- 总结:层级标签 + 范围药丸 + 相对Thời gian(留题首行)+ 绝对Thời gian(窄屏换行) -->
+            <!-- 总结:层级标签 + 范围药丸 + 相对时间(留题首行)+ 绝对时间(窄屏换行) -->
             <template v-if="r.kind === 'comp'">
               <span class="bbs-summary-badge">{{ levelLabel(r.level, r.imported) }}</span>
               <span class="bbs-summary-loc">{{ floorLabel(r) }}</span>
               <span v-if="rowRelative(r)" class="bbs-summary-rel">({{ rowRelative(r) }})</span>
               <span v-if="rowTime(r)" class="bbs-summary-time">{{ rowTime(r) }}</span>
             </template>
-            <!-- 摘要:相对Thời gian + 楼层号都做成等高小标签(盒子居中,免去 CJK 基线下沉),绝对Thời gian作题首文本(窄屏换行) -->
+            <!-- 摘要:相对时间 + 楼层号都做成等高小标签(盒子居中,免去 CJK 基线下沉),绝对时间作题首文本(窄屏换行) -->
             <template v-else>
               <span v-if="rowRelative(r)" class="bbs-summary-rel">{{ rowRelative(r) }}</span>
               <span class="bbs-summary-loc">{{ floorLabel(r) }}</span>
@@ -1153,7 +1153,7 @@ provide(SUMMARY_CTX, {
               <button
                 class="bbs-summary-act"
                 type="button"
-                :title="r.imported ? 'Chỉnh sửa lịch sử nhập' : r.kind === 'comp' ? 'Chỉnh sửa tổng kết' : 'Chỉnh sửa tóm tắt'"
+                :title="r.imported ? 'Sửa lịch sử đã nhập' : r.kind === 'comp' ? 'Sửa tổng kết' : 'Sửa tóm tắt'"
                 @click="openEdit(r)"
               >
                 <Icon name="edit" />
@@ -1162,7 +1162,7 @@ provide(SUMMARY_CTX, {
                 v-if="!r.isChild"
                 class="bbs-summary-act bbs-summary-del"
                 type="button"
-                :title="r.imported ? 'Xóa lịch sử nhập' : r.kind === 'comp' ? 'Xóa tổng kết (tầng dưới sẽ mở rộng)' : 'Xóa tóm tắt'"
+                :title="r.imported ? 'Xóa lịch sử đã nhập' : r.kind === 'comp' ? 'Xóa tổng kết (tầng dưới sẽ bung ra)' : 'Xóa tóm tắt'"
                 @click="onDelete(r)"
               >
                 <Icon name="trash" />
@@ -1178,14 +1178,14 @@ provide(SUMMARY_CTX, {
         </div>
       </article>
     </div>
-    <!-- 搜索Không có结果:与「还没Có摘要」区分 -->
+    <!-- 搜索无结果:与「还没有摘要」区分 -->
     <div v-else-if="searching" class="bbs-empty">
       <span class="bbs-empty-icon"><Icon name="search" /></span>
-      <p>Không có tóm tắt nào khớp với 「{{ searchQuery.trim() }}」. Hãy thử từ khóa khác hoặc nhập #số_tầng.</p>
+      <p>Không có tóm tắt nào khớp 「{{ searchQuery.trim() }}」. Thử từ khóa khác, hoặc nhập #số_tầng xem sao.</p>
     </div>
     <div v-else class="bbs-empty">
       <span class="bbs-empty-icon"><Icon name="summary" /></span>
-      <p>Chưa có tóm tắt. Sẽ tự động tạo khi hội thoại đạt số tầng thiết lập, cũng có thể nhấn vào số tầng trong 'Tầng chưa tóm tắt' để bổ sung.</p>
+      <p>Chưa có tóm tắt nào. Khi cuộc trò chuyện tích đủ số tầng đã cài, tóm tắt sẽ tự sinh ra; bạn cũng có thể nhấn số tầng trong mục 「Tầng chưa tóm tắt」 để bổ sung riêng.</p>
     </div>
 
     <!-- 选择模式底部操作条:显示已选统计 + 全选/删除/合并。sticky 在页面底部 -->
@@ -1194,13 +1194,13 @@ provide(SUMMARY_CTX, {
         <template v-if="selectionSummary.count">
           Đã chọn {{ selectionSummary.count }} mục
           <template v-if="selectionSummary.floorLo >= 0">
-            · Bao phủ {{ selectionSummary.floorLo === selectionSummary.floorHi ? `#${selectionSummary.floorLo}` : `#${selectionSummary.floorLo} - #${selectionSummary.floorHi}` }}
+            · bao phủ {{ selectionSummary.floorLo === selectionSummary.floorHi ? `#${selectionSummary.floorLo}` : `#${selectionSummary.floorLo} - #${selectionSummary.floorHi}` }}
           </template>
-          · Tạo {{ levelLabel(selectionSummary.level) }}
+          · tạo ra {{ levelLabel(selectionSummary.level) }}
         </template>
         <template v-else>Chọn nhiều tóm tắt liên tiếp để gộp</template>
       </span>
-      <span v-if="selectionSummary.count >= 2 && !canMerge" class="bbs-select-warn">Cần chọn tóm tắt liên tiếp</span>
+      <span v-if="selectionSummary.count >= 2 && !canMerge" class="bbs-select-warn">Phải chọn các tóm tắt liên tiếp</span>
       <!-- 全选/取消全选:列表长时免逐条点;文案随 allSelected 切换 -->
       <button
         class="bbs-btn bbs-btn-sm"
@@ -1215,7 +1215,7 @@ provide(SUMMARY_CTX, {
         class="bbs-btn bbs-btn-sm bbs-btn-danger"
         type="button"
         :disabled="!selectionSummary.count || deleting || merging || engineState.running"
-        title="Xóa các mục đã chọn và những tóm tắt tầng dưới mà chúng thu nhận"
+        title="Xóa các mục đã chọn cùng những tóm tắt tầng dưới mà chúng thu nhận"
         @click="openDeleteConfirm"
       >
         <span v-if="deleting" class="bbs-pending-spin"></span>
@@ -1230,19 +1230,19 @@ provide(SUMMARY_CTX, {
       >
         <span v-if="merging" class="bbs-pending-spin"></span>
         <Icon v-else name="plans" />
-        Gộp tổng kết
+        Gộp thành tổng kết
       </button>
     </div>
 
-    <!-- Gộp确认弹窗 -->
+    <!-- 合并确认弹窗 -->
     <ConfirmDialog
       v-model:open="mergeConfirmOpen"
-      title="Gộp tổng kết"
+      title="Gộp thành tổng kết"
       confirmText="Gộp"
       @confirm="runMerge"
     >
-      Sẽ gộp {{ selectionSummary.count }} mục tóm tắt đã chọn thành một {{ levelLabel(selectionSummary.level) }} (bỏ qua ngưỡng tổng kết tự động).
-      Tóm tắt gốc sẽ được thu nạp vào tổng kết mới và ẩn khỏi danh sách (dữ liệu không mất, có thể xóa tổng kết mới để khôi phục). Tiếp tục?
+      Sẽ gộp {{ selectionSummary.count }} tóm tắt đã chọn thành một {{ levelLabel(selectionSummary.level) }} (bỏ qua ngưỡng tổng kết tự động).
+      Các tóm tắt gốc sẽ được thu vào tổng kết mới và thu gọn khỏi danh sách (dữ liệu không bị xóa, xóa tổng kết mới là khôi phục lại được). Tiếp tục?
     </ConfirmDialog>
 
     <!-- 批量删除确认:选中总结代表整段历史,会连同其收纳的下层节点永久删除。 -->
@@ -1255,10 +1255,10 @@ provide(SUMMARY_CTX, {
       @confirm="runDeleteSelected"
     >
       Sẽ xóa vĩnh viễn toàn bộ nội dung mà {{ selectionSummary.count }} mục đã chọn đại diện
-      ({{ selectionDeleteSummary.leaves }} tóm tắt từng tầng, {{ selectionDeleteSummary.summaries }} tổng kết).
-      Các tóm tắt tầng dưới do những tổng kết đã chọn thu nhận cũng sẽ bị xóa; trạng thái vật phẩm, kế hoạch, thời gian, địa điểm... do tóm tắt từng tầng mang lại sẽ được tính lại theo các tóm tắt còn lại, tầng chính văn vẫn giữ trạng thái ẩn.
-      <template v-if="selectionDeleteSummary.imported">Các tầng chính văn bị lịch sử nhập bao phủ sẽ hiển thị lại.</template>
-      Thao tác này không thể hoàn tác, tiếp tục?
+      ({{ selectionDeleteSummary.leaves }} tóm tắt theo tầng, {{ selectionDeleteSummary.summaries }} tổng kết).
+      Các tóm tắt tầng dưới bị những tổng kết đã chọn thu nhận cũng sẽ bị xóa theo; trạng thái vật phẩm, kế hoạch, thời gian và địa điểm... do tóm tắt theo tầng mang lại sẽ được tính lại theo các tóm tắt còn lại, tầng chính văn vẫn giữ trạng thái ẩn.
+      <template v-if="selectionDeleteSummary.imported">Các tầng chính văn bị lịch sử đã nhập bao phủ sẽ hiện lại.</template>
+      Thao tác này không hoàn tác được, tiếp tục?
     </ConfirmDialog>
 
     <!-- ===== 导入旧总结弹窗 ===== -->
@@ -1269,7 +1269,7 @@ provide(SUMMARY_CTX, {
           <button class="bbs-summary-act" type="button" title="Đóng" @click="closeImportHistory"><Icon name="close" /></button>
         </header>
         <p class="bbs-field-hint bbs-import-note">
-          Dán vào đây các tổng kết cốt truyện đã viết ở thế giới thư hoặc nơi khác trước khi dùng Bách Bảo Thư. Chỉ nhập phần chính văn tự sự, không tự tạo vật phẩm, kế hoạch hay trạng thái nhân vật.
+          Dán vào đây các tổng kết cốt truyện bạn đã viết trong World Info hoặc nơi khác từ trước khi dùng Bách Bảo Thư. Chỉ nhập phần chính văn tự sự, không tự sinh ra vật phẩm, kế hoạch hay trạng thái nhân vật.
         </p>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Nội dung tổng kết cũ</span>
@@ -1277,11 +1277,11 @@ provide(SUMMARY_CTX, {
             v-model="importHistoryText"
             class="bbs-input bbs-modal-textarea"
             rows="10"
-            placeholder="Dán tổng kết cốt truyện cũ đã sắp xếp theo thứ tự thời gian…"
+            placeholder="Dán tổng kết cốt truyện cũ đã sắp theo trình tự thời gian…"
           ></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tầng kết thúc bao phủ (bao gồm)</span>
+          <span class="bbs-modal-label">Tầng kết thúc bao phủ (tính cả tầng này)</span>
           <input
             v-model.number="importHistoryFloor"
             class="bbs-input"
@@ -1289,10 +1289,10 @@ provide(SUMMARY_CTX, {
             min="0"
             :max="importHistoryMaxFloor"
           />
-          <span class="bbs-field-hint">Nội dung nhập sẽ đại diện cho #0 - #{{ importHistoryFloor }}; các tầng này sẽ không bổ sung tóm tắt lại nữa. Tầng AI cuối cùng hiện tại là #{{ importHistoryMaxFloor }}.</span>
+          <span class="bbs-field-hint">Nội dung nhập vào sẽ đại diện cho #0 - #{{ importHistoryFloor }}; các tầng này sẽ không bổ sung tóm tắt lại nữa. Tầng AI cuối cùng hiện tại là #{{ importHistoryMaxFloor }}.</span>
         </label>
         <p class="bbs-field-hint bbs-import-warning">
-          Sau khi nhập, hãy vô hiệu hóa các mục tổng kết gốc trong thế giới thư để tránh mô hình chính nhận hai bản nội dung trùng lặp. Thế giới thư gốc sẽ không bị thao tác này sửa đổi.
+          Sau khi nhập, hãy tắt các mục tổng kết gốc trong World Info để mô hình chính không nhận hai bản nội dung trùng nhau. World Info gốc sẽ không bị thao tác này sửa đổi.
         </p>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeImportHistory">Hủy</button>
@@ -1322,18 +1322,18 @@ provide(SUMMARY_CTX, {
             v-model="newContent"
             class="bbs-input bbs-modal-textarea"
             rows="3"
-            placeholder="Mô tả kế hoạch hoặc huyền niệm này..."
+            placeholder="Mô tả kế hoạch hoặc huyền niệm này…"
             @keydown.enter.exact.prevent="addPlan"
           ></textarea>
         </label>
-        <!-- 目标Thời gian仅「Kế hoạch」可填,Tùy chọn;Huyền niệm一般Không có目标Thời gian故不显示 -->
+        <!-- 目标时间仅「计划」可填,可选;悬念一般无目标时间故不显示 -->
         <label v-if="newKind === 'plan'" class="bbs-modal-field">
           <span class="bbs-modal-label">Thời gian mục tiêu (tùy chọn)</span>
           <input
             v-model="newTargetTime"
             class="bbs-input"
             type="text"
-            placeholder="Ví dụ: Sau giờ học / 1988/10/1; mơ hồ hoặc để trống đều được"
+            placeholder="Ví dụ: sau khi tan học / 1988/10/1; mơ hồ hoặc để trống đều được"
           />
         </label>
         <footer class="bbs-modal-foot">
@@ -1343,11 +1343,11 @@ provide(SUMMARY_CTX, {
       </div>
     </ModalMask>
 
-    <!-- ===== Chỉnh sửaKế hoạch / Huyền niệm弹窗 ===== -->
+    <!-- ===== 编辑计划 / 悬念弹窗 ===== -->
     <ModalMask :open="!!editingPlan" @close="cancelPlanEdit">
-      <div v-if="editingPlan" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa kế hoạch hoặc huyền niệm">
+      <div v-if="editingPlan" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa kế hoạch hoặc huyền niệm">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa{{ editingPlan.kind === 'suspense' ? 'Huyền niệm' : 'Kế hoạch' }}</span>
+          <span class="bbs-modal-title">Sửa {{ editingPlan.kind === 'suspense' ? 'huyền niệm' : 'kế hoạch' }}</span>
           <button class="bbs-summary-act" type="button" title="Đóng" @click="cancelPlanEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
@@ -1355,12 +1355,12 @@ provide(SUMMARY_CTX, {
           <textarea v-model="editingPlan.content" class="bbs-input bbs-modal-textarea" rows="3"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Thời gian tạo (Tùy chọn)</span>
+          <span class="bbs-modal-label">Thời gian tạo (tùy chọn)</span>
           <input v-model="editingPlan.createdTime" class="bbs-input" type="text" placeholder="Thời gian trong truyện, ví dụ 1988/9/29" />
         </label>
         <label v-if="editingPlan.kind === 'plan'" class="bbs-modal-field">
           <span class="bbs-modal-label">Thời gian mục tiêu (tùy chọn)</span>
-          <input v-model="editingPlan.targetTime" class="bbs-input" type="text" placeholder="Ví dụ: Sau giờ học / 1988/10/1; mơ hồ hoặc để trống đều được" />
+          <input v-model="editingPlan.targetTime" class="bbs-input" type="text" placeholder="Ví dụ: sau khi tan học / 1988/10/1; mơ hồ hoặc để trống đều được" />
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelPlanEdit">Hủy</button>
@@ -1369,20 +1369,20 @@ provide(SUMMARY_CTX, {
       </div>
     </ModalMask>
 
-    <!-- ===== Chỉnh sửa弹窗 ===== -->
+    <!-- ===== 编辑弹窗 ===== -->
     <ModalMask :open="!!editing" @close="cancelEdit">
-      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" :aria-label="editing.kind === 'comp' ? 'Chỉnh sửa tổng kết' : 'Chỉnh sửa tóm tắt'">
+      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" :aria-label="editing.kind === 'comp' ? 'Sửa tổng kết' : 'Sửa tóm tắt'">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">
-            {{ editing.kind === 'comp' ? `Chỉnh sửa ${levelLabel(editing.level, editing.imported)}` : `Chỉnh sửa tóm tắt · Tầng #${editing.msgIndex}` }}
+            {{ editing.kind === 'comp' ? `Sửa ${levelLabel(editing.level, editing.imported)}` : `Sửa tóm tắt · Tầng #${editing.msgIndex}` }}
           </span>
           <button class="bbs-summary-act" type="button" title="Đóng" @click="cancelEdit"><Icon name="close" /></button>
         </header>
         <!-- 已被总结收纳的节点:提醒上层总结不会跟着变。叶子才提向量召回(总结不进向量库) -->
         <p v-if="editing.nested" class="bbs-field-hint bbs-nested-hint">
           {{ editing.kind === 'leaf'
-            ? 'Mục này đã được tổng kết tầng trên thu nhận: thay đổi sẽ dùng cho truy hồi vectơ, nhưng văn bản của tổng kết tầng trên sẽ không tự cập nhật; nếu trong tổng kết cũng có lỗi tương tự, hãy sửa luôn.'
-            : 'Mục này đã được tổng kết tầng cao hơn thu nhận: thay đổi sẽ không đồng bộ lên tổng kết tầng trên; nếu tầng trên cũng có lỗi tương tự, hãy sửa luôn.' }}
+            ? 'Mục này đã bị một tổng kết tầng trên thu nhận: thay đổi sẽ dùng cho truy hồi vectơ, nhưng văn bản của tổng kết tầng trên sẽ không tự cập nhật; nếu trong tổng kết cũng có lỗi tương tự, hãy sửa luôn.'
+            : 'Mục này đã bị một tổng kết tầng cao hơn thu nhận: thay đổi sẽ không đồng bộ lên tổng kết tầng trên; nếu tầng trên cũng có lỗi tương tự, hãy sửa luôn.' }}
         </p>
         <!-- 时间仅叶子可编辑(起止两端);总结只压文本,无时间字段 -->
         <div v-if="editing.kind === 'leaf'" class="bbs-modal-field bbs-time-pair">
@@ -1392,11 +1392,11 @@ provide(SUMMARY_CTX, {
           </label>
           <label class="bbs-time-col">
             <span class="bbs-modal-label">Thời gian kết thúc</span>
-            <input v-model="editing.timeEnd" class="bbs-input" type="text" placeholder="Ví dụ: 1988/9/29 21:30" />
+            <input v-model="editing.timeEnd" class="bbs-input" type="text" placeholder="Ví dụ 1988/9/29 21:30" />
           </label>
         </div>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">{{ editing.kind === 'comp' ? (editing.imported ? 'Nội dung lịch sử nhập' : 'Nội dung tổng kết') : 'Nội dung tóm tắt' }}</span>
+          <span class="bbs-modal-label">{{ editing.kind === 'comp' ? (editing.imported ? 'Nội dung lịch sử đã nhập' : 'Nội dung tổng kết') : 'Nội dung tóm tắt' }}</span>
           <textarea v-model="editing.text" class="bbs-input bbs-modal-textarea" rows="8"></textarea>
         </label>
         <footer class="bbs-modal-foot">
@@ -1414,7 +1414,7 @@ provide(SUMMARY_CTX, {
   display: flex;
   flex-direction: column;
 }
-/* 起止Thời gian:两个输入框并排,各占一半 */
+/* 起止时间:两个输入框并排,各占一半 */
 .bbs-time-pair {
   display: flex;
   gap: 10px;
@@ -1440,8 +1440,8 @@ provide(SUMMARY_CTX, {
 }
 /* .bbs-section-head / .bbs-add-mini 已提升为 base.css 全局原子(摘要、场景共用) */
 
-/* —— Huyền niệm簿折叠开关 ——
- * 标题行整体可点:左箭头 + 标题 + 金色计数标。Không có框透明,贴着 section-head 的左缘,
+/* —— 悬念簿折叠开关 ——
+ * 标题行整体可点:左箭头 + 标题 + 金色计数标。无框透明,贴着 section-head 的左缘,
  * 不喧宾夺主——折叠是辅助操作,标题仍是主体。 */
 .bbs-fold-head {
   flex: 1 1 auto;
@@ -1456,7 +1456,7 @@ provide(SUMMARY_CTX, {
   text-align: left;
   cursor: pointer;
 }
-/* Không có可折叠(零条目)时退化为普通标题:不是按钮观感、光标Mặc định */
+/* 无可折叠(零条目)时退化为普通标题:不是按钮观感、光标默认 */
 .bbs-fold-head.is-static {
   cursor: default;
 }
@@ -1474,7 +1474,7 @@ provide(SUMMARY_CTX, {
 .bbs-fold-head:focus-visible .bbs-fold-caret {
   color: var(--bbs-accent);
 }
-/* 计数标:金底描边小药丸,呼应账册「结尾计数」,始终显示;收拢时尤其Có用——点明藏了多少条。
+/* 计数标:金底描边小药丸,呼应账册「结尾计数」,始终显示;收拢时尤其有用——点明藏了多少条。
    margin-top:2px —— 标题是 CJK 大字,基线偏低,小药丸按行盒居中会偏上,下压 2px 才视觉对齐。 */
 .bbs-fold-count {
   flex: 0 0 auto;
@@ -1493,7 +1493,7 @@ provide(SUMMARY_CTX, {
   margin-top: 22px;
 }
 
-/* —— 可收展容器:grid 1fr↔0fr,高度随Nội dung自适应,Không có需写死 max-height —— */
+/* —— 可收展容器:grid 1fr↔0fr,高度随内容自适应,无需写死 max-height —— */
 .bbs-fold-wrap {
   display: grid;
   grid-template-rows: 1fr;
@@ -1502,7 +1502,7 @@ provide(SUMMARY_CTX, {
 .bbs-fold-wrap.is-collapsed {
   grid-template-rows: 0fr;
 }
-/* min-height:0 + overflow:hidden 才能让 0fr 真正压到零高(否则子项最小Nội dung高顶开) */
+/* min-height:0 + overflow:hidden 才能让 0fr 真正压到零高(否则子项最小内容高顶开) */
 .bbs-fold-inner {
   min-height: 0;
   overflow: hidden;
@@ -1535,7 +1535,7 @@ provide(SUMMARY_CTX, {
   gap: 10px;
   margin-top: 14px;
 }
-/* 卡片竖排:标签行在上(Loại药丸 + 右侧小XóaKhóa),Nội dung占满整宽在下 */
+/* 卡片竖排:标签行在上(类型药丸 + 右侧小删除键),内容占满整宽在下 */
 .bbs-plan {
   display: flex;
   flex-direction: column;
@@ -1545,13 +1545,13 @@ provide(SUMMARY_CTX, {
   border-radius: var(--bbs-radius);
   background: var(--bbs-surface);
 }
-/* 标签行:Loại药丸靠左,XóaKhóa推到最右 */
+/* 标签行:类型药丸靠左,删除键推到最右 */
 .bbs-plan-head {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-/* Loại标签:小药丸,用颜色区分Kế hoạch/Huyền niệm */
+/* 类型标签:小药丸,用颜色区分计划/悬念 */
 .bbs-plan-kind {
   flex: 0 0 auto;
   font-size: 11px;
@@ -1568,7 +1568,7 @@ provide(SUMMARY_CTX, {
   color: var(--bbs-warning);
   background: var(--bbs-warning-soft);
 }
-/* 楼层号:创建该Kế hoạch/Huyền niệm时所在楼层,描边定位标签;与摘要列表 #楼层 同款观感 */
+/* 楼层号:创建该计划/悬念时所在楼层,描边定位标签;与摘要列表 #楼层 同款观感 */
 .bbs-plan-floor {
   flex: 0 0 auto;
   font-size: 11px;
@@ -1580,7 +1580,7 @@ provide(SUMMARY_CTX, {
   padding: 1px 7px;
   font-variant-numeric: tabular-nums;
 }
-/* 动作组(Chỉnh sửa/Xóa)推到最右;平时低调,桌面 hover/聚焦该卡才浮现 */
+/* 动作组(编辑/删除)推到最右;平时低调,桌面 hover/聚焦该卡才浮现 */
 .bbs-plan-acts {
   margin-left: auto;
   flex: 0 0 auto;
@@ -1593,7 +1593,7 @@ provide(SUMMARY_CTX, {
 .bbs-plan:focus-within .bbs-plan-acts {
   opacity: 1;
 }
-/* 单个动作Khóa:小而 muted */
+/* 单个动作键:小而 muted */
 .bbs-plan-act {
   flex: 0 0 auto;
   display: inline-flex;
@@ -1618,7 +1618,7 @@ provide(SUMMARY_CTX, {
   color: var(--bbs-danger);
   background: var(--bbs-danger-soft);
 }
-/* Nội dung:独占整宽,自然换行 */
+/* 内容:独占整宽,自然换行 */
 .bbs-plan-content {
   margin: 0;
   font-size: 14px;
@@ -1626,7 +1626,7 @@ provide(SUMMARY_CTX, {
   color: var(--bbs-ink);
   word-break: break-word;
 }
-/* Kế hoạchThời gian:立于/目标 两枚小标签,描边低调,目标用强调色区分 */
+/* 计划时间:立于/目标 两枚小标签,描边低调,目标用强调色区分 */
 .bbs-plan-times {
   display: flex;
   flex-wrap: wrap;
@@ -1711,7 +1711,7 @@ provide(SUMMARY_CTX, {
   border-radius: var(--bbs-radius);
   background: var(--bbs-accent-soft);
 }
-/* 标题行:标签靠左,Bổ sung tóm tắt hàng loạt按钮/进度推到右侧 */
+/* 标题行:标签靠左,批量补摘按钮/进度推到右侧 */
 .bbs-pending-head {
   display: flex;
   align-items: center;
@@ -1725,7 +1725,7 @@ provide(SUMMARY_CTX, {
   font-weight: 600;
   color: var(--bbs-accent);
 }
-/* Bổ sung tóm tắt hàng loạt按钮:推到标题行最右,小一号带图标 */
+/* 批量补摘按钮:推到标题行最右,小一号带图标 */
 .bbs-batch-btn {
   margin-left: auto;
   flex: 0 0 auto;
@@ -1735,7 +1735,7 @@ provide(SUMMARY_CTX, {
   padding: 5px 11px;
   font-size: 12px;
 }
-/* 批量进行中的进度块:旋转环 + 进度文字 + Hủy bỏKhóa */
+/* 批量进行中的进度块:旋转环 + 进度文字 + 取消键 */
 .bbs-batch-progress {
   margin-left: auto;
   flex: 0 0 auto;
@@ -1770,7 +1770,7 @@ provide(SUMMARY_CTX, {
   opacity: 0.55;
   cursor: default;
 }
-/* 标签后跟一枚计数小点,强化「Có N 楼待办」 */
+/* 标签后跟一枚计数小点,强化「有 N 楼待办」 */
 .bbs-pending-label::after {
   content: attr(data-count);
   display: inline-flex;
@@ -2007,13 +2007,13 @@ provide(SUMMARY_CTX, {
   padding: 6px 11px;
   font-size: 12px;
 }
-/* 搜索切换Khóa激活态:点亮强调色,呼应「正在搜索」 */
+/* 搜索切换键激活态:点亮强调色,呼应「正在搜索」 */
 .bbs-summary-tools .bbs-add-mini.is-on {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
 }
 
-/* —— 搜索框:放大镜内嵌左侧,清空Khóa在右;整行圆角与输入一致 —— */
+/* —— 搜索框:放大镜内嵌左侧,清空键在右;整行圆角与输入一致 —— */
 .bbs-search {
   position: relative;
   display: flex;
@@ -2028,7 +2028,7 @@ provide(SUMMARY_CTX, {
   font-size: 15px;
 }
 .bbs-search-input {
-  /* 左留放大镜位、右留清空Khóa位 */
+  /* 左留放大镜位、右留清空键位 */
   padding-left: 34px;
   padding-right: 34px;
 }
@@ -2164,7 +2164,7 @@ provide(SUMMARY_CTX, {
   flex: 1;
 }
 
-/* —— Chỉnh sửa弹窗:外壳样式已提到 base.css 通用,这里只补本页专用的 textarea —— */
+/* —— 编辑弹窗:外壳样式已提到 base.css 通用,这里只补本页专用的 textarea —— */
 .bbs-modal-textarea {
   resize: vertical;
   min-height: 120px;
@@ -2172,7 +2172,7 @@ provide(SUMMARY_CTX, {
   font-family: var(--bbs-font-sans);
 }
 
-/* ============ 触屏:Huyền niệm簿动作Khóa常显但低调(摘要卡片动作Khóa在 base.css 处理) ============ */
+/* ============ 触屏:悬念簿动作键常显但低调(摘要卡片动作键在 base.css 处理) ============ */
 @media (hover: none) {
   .bbs-plan-acts {
     opacity: 1;
@@ -2185,7 +2185,7 @@ provide(SUMMARY_CTX, {
   }
 }
 
-/* ============ 减弱动效:Huyền niệm簿箭头与收展瞬切(摘要展开动效在 SummaryNode/base.css) ============ */
+/* ============ 减弱动效:悬念簿箭头与收展瞬切(摘要展开动效在 SummaryNode/base.css) ============ */
 @media (prefers-reduced-motion: reduce) {
   .bbs-fold-caret,
   .bbs-fold-wrap {
@@ -2193,9 +2193,9 @@ provide(SUMMARY_CTX, {
   }
 }
 
-/* ============ 窄屏:Loại切换撑满、状态条整齐 ============ */
+/* ============ 窄屏:类型切换撑满、状态条整齐 ============ */
 @media (max-width: 640px) {
-  /* Thêm弹窗里的Loại切换:Kế hoạch | Huyền niệm 各占一半,撑满整行 */
+  /* 添加弹窗里的类型切换:计划 | 悬念 各占一半,撑满整行 */
   .bbs-kind-toggle {
     width: 100%;
   }
@@ -2203,14 +2203,14 @@ provide(SUMMARY_CTX, {
     flex: 1;
   }
 
-  /* Thời gian/Địa điểm:窄屏整齐堆叠成两行,长Địa điểm不再把行挤乱 */
+  /* 时间/地点:窄屏整齐堆叠成两行,长地点不再把行挤乱 */
   .bbs-state {
     flex-direction: column;
     gap: 8px;
   }
 
-  /* 摘要题首窄屏排布:绝对Thời gian(纯文本)较长,会把相对Thời gian+楼层标签挤满首行、把操作Khóa顶到第二行。
-     用 order 把绝对Thời gian排到末尾并 flex-basis:100% 独占一行,首行只留「相对Thời gian标签 + 楼层标签 + 操作Khóa」。 */
+  /* 摘要题首窄屏排布:绝对时间(纯文本)较长,会把相对时间+楼层标签挤满首行、把操作键顶到第二行。
+     用 order 把绝对时间排到末尾并 flex-basis:100% 独占一行,首行只留「相对时间标签 + 楼层标签 + 操作键」。 */
   .bbs-summary-dateline,
   .bbs-summary-time {
     order: 99;
@@ -2222,7 +2222,7 @@ provide(SUMMARY_CTX, {
   .bbs-summary-tools .bbs-btn-label {
     display: none;
   }
-  /* 三Khóa统一 32×32 方形图标:放大镜(.bbs-add-mini)与两个 .bbs-btn-sm 对齐,消除大小不一 */
+  /* 三键统一 32×32 方形图标:放大镜(.bbs-add-mini)与两个 .bbs-btn-sm 对齐,消除大小不一 */
   .bbs-summary-tools .bbs-add-mini,
   .bbs-summary-tools .bbs-btn-sm {
     width: 32px;
@@ -2239,7 +2239,7 @@ provide(SUMMARY_CTX, {
     color: var(--bbs-accent);
     background: var(--bbs-accent-soft);
   }
-  /* 立即总结进行中的旋转环仍需占位居中(此时Không có文字) */
+  /* 立即总结进行中的旋转环仍需占位居中(此时无文字) */
   .bbs-summary-tools .bbs-resummary-btn {
     gap: 0;
   }

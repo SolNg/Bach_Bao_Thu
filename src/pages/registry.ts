@@ -15,10 +15,10 @@ export interface PageDef {
 }
 
 /**
- * 分页注册表 —— Thêm mới一页:建一个 pages/<id>/index.vue,再往这里加一行,
- * 并在 Icon.vue 的 PATHS 里加一mục同 id 的图标。顺序即导航顺序,Cài đặt放最末。
+ * 分页注册表 —— 新增一页:建一个 pages/<id>/index.vue,再往这里加一行,
+ * 并在 Icon.vue 的 PATHS 里加一条同 id 的图标。顺序即导航顺序,设置放最末。
  *
- * 计划/Huyền niệm已并入Tóm tắt页(上方),不再单独成页。
+ * 计划/悬念已并入摘要页(上方),不再单独成页。
  */
 export const PAGES: PageDef[] = [
   { id: 'summary', label: 'Tóm tắt', component: Summary },

@@ -35,7 +35,7 @@ const navOptions: { value: NavPosition; label: string }[] = [
   { value: 'bottom', label: 'Dưới cùng' },
 ];
 
-/* —— 悬浮球自定义图标:选图 → 压缩上传到 ST 服务器 → 存Đường dẫn串(跨设备同步) —— */
+/* —— 悬浮球自定义图标:选图 → 压缩上传到 ST 服务器 → 存路径串(跨设备同步) —— */
 const orbFileInput = ref<HTMLInputElement | null>(null);
 const orbUploading = ref(false);
 function pickOrbImage() {
@@ -49,7 +49,7 @@ async function onOrbFileChange(e: Event) {
   orbUploading.value = true;
   try {
     ui.orbImage = await uploadOrbImage(file);
-    toast('Đã cập nhật biểu tượng quả cầu lơ lửng', 'success');
+    toast('Đã cập nhật biểu tượng nút nổi', 'success');
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Tải lên thất bại', 'error');
   } finally {
@@ -60,27 +60,27 @@ function resetOrbImage() {
   ui.orbImage = '';
 }
 
-/* —— Kênh:列表只读展示,编辑/新建都在弹窗里进行,避免一长列表平铺误触。
-   两套独立Kênh:'api'= API phụ (tóm tắt/tổng kết),'vector'=Ký ức vectơ。弹窗按 scope 操作对应列表。 —— */
+/* —— 渠道:列表只读展示,编辑/新建都在弹窗里进行,避免一长列表平铺误触。
+   两套独立渠道:'api'=副 API(摘要/总结),'vector'=向量记忆。弹窗按 scope 操作对应列表。 —— */
 type ChannelScope = 'api' | 'vector';
-// editingId:正在编辑的「已CóKênh」id;新建时为 null。仅用于「Hoàn tất」时定位写回目标。
+// editingId:正在编辑的「已有渠道」id;新建时为 null。仅用于「完成」时定位写回目标。
 const editingId = ref<string | null>(null);
 const editingScope = ref<ChannelScope>('api');
-// 当前 scope 对应的Kênh数组(增删/查找都走它)。向量已改扁平端点,只剩API phụ 用Kênh。
+// 当前 scope 对应的渠道数组(增删/查找都走它)。向量已改扁平端点,只剩副 API 用渠道。
 function channelsOf(_scope: ChannelScope): ApiChannel[] {
   return apiSettings.channels;
 }
-// 编辑用「草稿副本」:v-model 全改在草稿上,只Có点「Hoàn tất」才写回 apiSettings(避免每敲一字就触发存盘)。
+// 编辑用「草稿副本」:v-model 全改在草稿上,只有点「完成」才写回 apiSettings(避免每敲一字就触发存盘)。
 // 弹窗开关也以它为准:草稿存在 = 弹窗打开。
 const editingChannel = ref<ApiChannel | null>(null);
-// 深拷贝Kênh(纯数据,JSON 即可),切断与 apiSettings 真身的引用
+// 深拷贝渠道(纯数据,JSON 即可),切断与 apiSettings 真身的引用
 function cloneChannel(ch: ApiChannel): ApiChannel {
   return JSON.parse(JSON.stringify(ch)) as ApiChannel;
 }
-// 密钥Mặc định隐藏;每次打开/Đóng弹窗都复位,避免密钥意外保持明文
+// 密钥默认隐藏;每次打开/关闭弹窗都复位,避免密钥意外保持明文
 const showKey = ref(false);
 
-// Loại trừ tham số:内部存 string[],编辑时用逗号分隔的单行文本承载,读/写两向转换。
+// 排除参数:内部存 string[],编辑时用逗号分隔的单行文本承载,读/写两向转换。
 const excludeParamsText = computed<string>({
   get: () => editingChannel.value?.excludeParams.join(', ') ?? '',
   set: v => {
@@ -96,7 +96,7 @@ const excludeParamsText = computed<string>({
 function addChannel(scope: ChannelScope = 'api') {
   showKey.value = false;
   editingScope.value = scope;
-  editingId.value = null; // null = 新建,Hoàn tất时 push
+  editingId.value = null; // null = 新建,完成时 push
   editingChannel.value = newChannel(); // 草稿,尚未进 apiSettings
 }
 function openChannel(id: string, scope: ChannelScope = 'api') {
@@ -107,13 +107,13 @@ function openChannel(id: string, scope: ChannelScope = 'api') {
   editingId.value = id;
   editingChannel.value = cloneChannel(src); // 编辑草稿副本,不动真身
 }
-/** Hủy bỏ(× / 点遮罩):丢弃草稿,不写回 apiSettings(Không có论新建还是编辑,改动都作废)。 */
+/** 取消(× / 点遮罩):丢弃草稿,不写回 apiSettings(无论新建还是编辑,改动都作废)。 */
 function closeChannel() {
   showKey.value = false;
   editingId.value = null;
   editingChannel.value = null;
 }
-/** Hoàn tất:把草稿写回 apiSettings —— 新建则 push,编辑则按 id 覆盖。此时才触发存盘。 */
+/** 完成:把草稿写回 apiSettings —— 新建则 push,编辑则按 id 覆盖。此时才触发存盘。 */
 function confirmChannel() {
   const draft = editingChannel.value;
   if (draft) {
@@ -125,7 +125,7 @@ function confirmChannel() {
     if (editingId.value) {
       const idx = list.findIndex(c => c.id === editingId.value);
       if (idx >= 0) list[idx] = draft;
-      else list.push(draft); // 编辑期间原Kênh被删等异常 → 兜底为新增
+      else list.push(draft); // 编辑期间原渠道被删等异常 → 兜底为新增
     } else {
       list.push(draft);
     }
@@ -134,14 +134,14 @@ function confirmChannel() {
   editingId.value = null;
   editingChannel.value = null;
 }
-// Xóa kênh前的二次确认:点Xóa先开确认弹窗,确认后才真正删。
+// 删除渠道前的二次确认:点删除先开确认弹窗,确认后才真正删。
 const confirmDeleteOpen = ref(false);
 function askRemoveChannel() {
   confirmDeleteOpen.value = true;
 }
 function confirmRemoveChannel() {
   confirmDeleteOpen.value = false;
-  // Xóa针对「已CóKênh」(editingId);新建草稿尚未入库,等同直接丢弃草稿
+  // 删除针对「已有渠道」(editingId);新建草稿尚未入库,等同直接丢弃草稿
   if (editingId.value) removeChannel(editingId.value);
   editingId.value = null;
   editingChannel.value = null;
@@ -151,7 +151,7 @@ function removeChannel(id: string) {
   const list = channelsOf(scope);
   const idx = list.findIndex(c => c.id === id);
   if (idx >= 0) list.splice(idx, 1);
-  // 清理指派:API phụ 清两类摘要指派(向量已改扁平端点,不再走Kênh系统)
+  // 清理指派:副 API 清两类摘要指派(向量已改扁平端点,不再走渠道系统)
   if (scope === 'api') {
     if (apiSettings.assignments.summary === id) apiSettings.assignments.summary = '';
     if (apiSettings.assignments.resummary === id) apiSettings.assignments.resummary = '';
@@ -160,12 +160,12 @@ function removeChannel(id: string) {
 
 const testing = ref<Record<string, string>>({});
 async function doTest(ch: ApiChannel) {
-  testing.value[ch.id] = 'Đang kiểm tra...';
+  testing.value[ch.id] = 'Đang kiểm tra…';
   const r = await testChannel(ch);
   testing.value[ch.id] = r.message;
 }
 
-// 各Kênh拉取到的Mô hình列表 + 拉取状态
+// 各渠道拉取到的模型列表 + 拉取状态
 const models = ref<Record<string, string[]>>({});
 const loadingModels = ref<Record<string, boolean>>({});
 async function pullModels(ch: ApiChannel) {
@@ -183,15 +183,15 @@ async function pullModels(ch: ApiChannel) {
   }
 }
 
-/* —— Mô hình可搜索下拉(combobox):输入框既是当前Giá trị也是过滤词,聚焦弹出过滤列表 —— */
+/* —— 模型可搜索下拉(combobox):输入框既是当前值也是过滤词,聚焦弹出过滤列表 —— */
 const modelMenuOpen = ref(false);
 const modelQuery = ref(''); // 聚焦后用户输入的过滤词;失焦时清空
-// 已拉取到的当前KênhMô hình列表
+// 已拉取到的当前渠道模型列表
 const modelList = computed<string[]>(() => {
   const id = editingChannel.value?.id;
   return id ? models.value[id] ?? [] : [];
 });
-// 过滤:Có query 按子串(大小写不敏感)过滤;为空则显示全部。性能上限 200 条,避免超长列表卡顿。
+// 过滤:有 query 按子串(大小写不敏感)过滤;为空则显示全部。性能上限 200 条,避免超长列表卡顿。
 const filteredModels = computed<string[]>(() => {
   const q = modelQuery.value.trim().toLowerCase();
   const list = modelList.value;
@@ -207,7 +207,7 @@ function pickModel(m: string) {
   modelMenuOpen.value = false;
   modelQuery.value = '';
 }
-// 失焦延迟Đóng,让 option 的 mousedown/click 先生效
+// 失焦延迟关闭,让 option 的 mousedown/click 先生效
 function closeModelMenuSoon() {
   setTimeout(() => {
     modelMenuOpen.value = false;
@@ -215,7 +215,7 @@ function closeModelMenuSoon() {
   }, 150);
 }
 
-/* —— Lời nhắc tùy chỉnh:列表(摘要/总结/破限/Thời gian标签),点开在弹窗里编辑大文本 —— */
+/* —— 自定义提示词:列表(摘要/总结/破限/时间标签),点开在弹窗里编辑大文本 —— */
 type PromptKey = 'summary' | 'resummary' | 'resummary2' | 'jailbreak' | 'timeTag';
 interface PromptMeta {
   key: PromptKey;
@@ -227,54 +227,54 @@ interface PromptMeta {
 const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'summary',
-    label: 'Lời nhắc tóm tắt',
-    hint: 'Sắp xếp hội thoại từng tầng thành ký ức cấu trúc (nội dung tóm tắt + thời gian/địa điểm/vật phẩm/kế hoạch).',
+    label: 'Prompt tóm tắt',
+    hint: 'Chuyển hội thoại của một tầng thành ký ức có cấu trúc (nội dung tóm tắt + thời gian/địa điểm/vật phẩm/kế hoạch).',
     builtin: SUMMARY_PROMPT,
     macros: SUMMARY_MACROS,
   },
   {
     key: 'resummary',
-    label: 'Lời nhắc tổng kết',
-    hint: 'Nén nhiều tóm tắt tầng thành một tổng kết L1 (tổng kết thông thường, cố định 300-500 chữ).',
+    label: 'Prompt tổng kết',
+    hint: 'Nén nhiều tóm tắt tầng thành một tổng kết L1 (tổng kết thường, cố định 300-500 chữ).',
     builtin: RESUMMARY_PROMPT,
     macros: RESUMMARY_MACROS,
   },
   {
     key: 'resummary2',
-    label: 'Lời nhắc tổng kết cấp hai',
+    label: 'Prompt tổng kết cấp hai',
     hint: 'Nén nhiều tổng kết thêm một tầng (L1+ → tầng cao hơn). Khoảng số chữ động: chi tiết là 40%–50% đầu vào, ngắn gọn là 30%–40%.',
     builtin: RESUMMARY2_PROMPT,
     macros: RESUMMARY2_MACROS,
   },
   {
     key: 'jailbreak',
-    label: 'Lời nhắc vượt giới hạn',
-    hint: 'Thêm vào yêu cầu tóm tắt/tổng kết dưới dạng system ghim đầu, giúp giảm tỷ lệ từ chối của API phụ. Để trống sẽ dùng mặc định.',
+    label: 'Prompt phá giới hạn',
+    hint: 'Được gắn làm system ghim đầu trong yêu cầu tóm tắt/tổng kết, giúp giảm tỉ lệ API phụ từ chối trả lời. Để trống thì dùng mặc định có sẵn.',
     builtin: JAILBREAK_PROMPT,
     macros: [],
   },
   {
     key: 'timeTag',
-    label: 'Lời nhắc cố định (nhãn thời gian)',
-    hint: 'Chèn vào hội thoại chính, yêu cầu AI xuất nhãn thời gian ở đầu/cuối mỗi câu chuyện làm mốc thời gian (tóm tắt và cốt truyện mới sẽ căn chỉnh theo đây). Cần bật công tắc "Nhãn thời gian cốt truyện" bên dưới. Để trống sẽ dùng mặc định.',
+    label: 'Prompt cố định (nhãn thời gian)',
+    hint: 'Chèn vào hội thoại chính, yêu cầu AI xuất nhãn thời gian ở đầu và cuối mỗi đoạn chính văn để làm mốc thời gian cốt truyện (tóm tắt và cốt truyện mới căn theo đó nên không còn loạn nữa). Cần bật công tắc 「Nhãn thời gian trong chính văn」 bên dưới. Để trống thì dùng mặc định có sẵn.',
     builtin: TIME_TAG_PROMPT,
     macros: [],
   },
 ];
 
-// 正在编辑的提示词;draft 是草稿,点「Hoàn tất」才写回 apiSettings(Hủy bỏ则丢弃)。
+// 正在编辑的提示词;draft 是草稿,点「完成」才写回 apiSettings(取消则丢弃)。
 const editingPrompt = ref<PromptMeta | null>(null);
 const promptDraft = ref('');
 const promptArea = ref<HTMLTextAreaElement | null>(null);
 
-// 该任务是否Đã tùy chỉnh(非空即视为已覆盖内置)
+// 该任务是否已自定义(非空即视为已覆盖内置)
 function isCustom(key: PromptKey): boolean {
   return apiSettings.prompts[key].trim().length > 0;
 }
 
 function openPrompt(meta: PromptMeta) {
   editingPrompt.value = meta;
-  // Đã tùy chỉnh→载入用户内容;未自定义→预填内置模板,方便直接在其上改
+  // 已自定义→载入用户内容;未自定义→预填内置模板,方便直接在其上改
   promptDraft.value = apiSettings.prompts[meta.key].trim() || meta.builtin;
 }
 function closePrompt() {
@@ -284,44 +284,44 @@ function closePrompt() {
 function savePrompt() {
   const meta = editingPrompt.value;
   if (!meta) return;
-  // 草稿与内置完全一致→存空串(回落内置),避免把模板冗余存进设置、也便于显示「Mặc định」
+  // 草稿与内置完全一致→存空串(回落内置),避免把模板冗余存进设置、也便于显示「默认」
   const v = promptDraft.value.trim();
   apiSettings.prompts[meta.key] = v === meta.builtin.trim() ? '' : promptDraft.value;
   closePrompt();
 }
-// 「恢复Mặc định」:把草稿重置回内置模板(保存后即回落内置)
+// 「恢复默认」:把草稿重置回内置模板(保存后即回落内置)
 function resetPrompt() {
   if (editingPrompt.value) promptDraft.value = editingPrompt.value.builtin;
 }
 
-/* —— Ký ức vectơ:三个Mô hìnhNhân vật,embedding 为基准,后两者留空复用它 —— */
+/* —— 向量记忆:三个模型角色,embedding 为基准,后两者留空复用它 —— */
 type VectorRole = 'embedding' | 'rerank' | 'queryRewrite';
 interface VectorRoleMeta {
   key: VectorRole;
   label: string;
 }
 const VECTOR_ROLES: VectorRoleMeta[] = [
-  { key: 'embedding', label: 'Embedding (Vectơ hóa, bắt buộc)' },
-  { key: 'rerank', label: 'Rerank (Sắp xếp lại)' },
-  { key: 'queryRewrite', label: 'Viết lại truy vấn' },
+  { key: 'embedding', label: 'Embedding (vectơ hóa, bắt buộc)' },
+  { key: 'rerank', label: 'Rerank (sắp xếp lại)' },
+  { key: 'queryRewrite', label: 'Viết lại Query' },
 ];
 
-/* —— 向量端点:每Nhân vật直接填 地址/密钥/Mô hình;Mô hình可一Khóa拉取(combobox)。 —— */
+/* —— 向量端点:每角色直接填 地址/密钥/模型;模型可一键拉取(combobox)。 —— */
 const vecShowKey = ref<Record<VectorRole, boolean>>({ embedding: false, rerank: false, queryRewrite: false });
-// 三个端点卡片各自折叠,Mặc định全收起,只露标题,需要时再展开。
+// 三个端点卡片各自折叠,默认全收起,只露标题,需要时再展开。
 const vecEpOpen = ref<Record<VectorRole, boolean>>({ embedding: false, rerank: false, queryRewrite: false });
 const vecModels = ref<Record<VectorRole, string[]>>({ embedding: [], rerank: [], queryRewrite: [] });
 const vecLoadingModels = ref<Record<VectorRole, boolean>>({ embedding: false, rerank: false, queryRewrite: false });
 const vecModelMsg = ref<Record<VectorRole, string>>({ embedding: '', rerank: '', queryRewrite: '' });
-// combobox:当前展开的Nhân vật(null=都收起)+ 过滤词
+// combobox:当前展开的角色(null=都收起)+ 过滤词
 const vecModelMenuOpen = ref<VectorRole | null>(null);
 const vecModelQuery = ref('');
 
 async function pullVecModels(role: VectorRole) {
-  // 解析回落后的地址/密钥:rerank/query 留空时自动用 Embedding 的去拉(Mô hình仍写回本Nhân vật)
+  // 解析回落后的地址/密钥:rerank/query 留空时自动用 Embedding 的去拉(模型仍写回本角色)
   const ep = resolveVectorModel(role);
   if (!ep.url.trim()) {
-    vecModelMsg.value[role] = role === 'embedding' ? 'Vui lòng điền địa chỉ Embedding trước' : 'Vui lòng điền địa chỉ của nhân vật này hoặc Embedding trước';
+    vecModelMsg.value[role] = role === 'embedding' ? 'Hãy điền địa chỉ Embedding trước' : 'Hãy điền địa chỉ của vai trò này hoặc của Embedding trước';
     return;
   }
   vecLoadingModels.value[role] = true;
@@ -359,7 +359,7 @@ function closeVecModelMenuSoon() {
   }, 150);
 }
 
-/* —— 向量后端Loại:'backend' Bách Bảo Khố后端 / 'local' 本地降级;探测一次,展示当前在用哪个。 —— */
+/* —— 向量后端类型:'backend' 柏宝库后端 / 'local' 本地降级;探测一次,展示当前在用哪个。 —— */
 const vecBackend = ref<'backend' | 'local' | 'unknown'>('unknown');
 async function refreshVecBackend(): Promise<void> {
   try {
@@ -383,13 +383,13 @@ async function confirmUpdate() {
   try {
     await performUpdate();
     // performUpdate 成功后会自动刷新页面;走到这里通常是已触发刷新倒计时
-    toastr?.success?.('Cập nhật thành công, đang làm mới trang...', 'Bách Bảo Thư');
+    toastr?.success?.('Cập nhật thành công, đang tải lại trang…', 'Bách Bảo Thư');
   } catch (e) {
-    toastr?.error?.(`Cập nhật thất bại:${e instanceof Error ? e.message : String(e)}`, 'Bách Bảo Thư');
+    toastr?.error?.(`Cập nhật thất bại: ${e instanceof Error ? e.message : String(e)}`, 'Bách Bảo Thư');
   }
 }
 
-/* —— Bảo trì chỉ mục:手动Tái tạo chỉ mục vectơ cho trò chuyện hiện tại —— */
+/* —— 索引维护:手动重建当前聊天向量索引 —— */
 const vecIndexing = ref(false);
 const vecIndexMsg = ref('');
 async function doRebuildIndex() {
@@ -401,11 +401,11 @@ async function doRebuildIndex() {
     const result = await syncVectorIndex();
     const parts = [
       result.embedded > 0 ? `tạo lại ${result.embedded} vectơ` : '',
-      result.payloadUpdated > 0 ? `cập nhật ${result.payloadUpdated} toàn văn/thời gian` : '',
+      result.payloadUpdated > 0 ? `cập nhật ${result.payloadUpdated} bản toàn văn/thời gian` : '',
     ].filter(Boolean);
     vecIndexMsg.value = parts.length ? `Đã ${parts.join(', ')}.` : 'Không có chỉ mục nào cần cập nhật (đã là mới nhất).';
   } catch (e) {
-    vecIndexMsg.value = `Tạo chỉ mục thất bại:${e instanceof Error ? e.message : String(e)}`;
+    vecIndexMsg.value = `Lập chỉ mục thất bại: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     vecIndexing.value = false;
     void refreshVecBackend();
@@ -426,20 +426,20 @@ async function doClearIndex() {
   vecIndexMsg.value = '';
   try {
     const n = await clearVectorIndex();
-    vecIndexMsg.value = `Đã xóa trống chỉ mục vectơ trò chuyện hiện tại (xóa ${n} mục). Có thể nhấn 'Tái tạo' để làm lại từ đầu.`;
+    vecIndexMsg.value = `Đã xóa sạch chỉ mục vectơ của cuộc trò chuyện này (xóa ${n} mục). Có thể nhấn 「Dựng lại」 để lập chỉ mục từ đầu.`;
   } catch (e) {
-    vecIndexMsg.value = `Xóa trống thất bại:${e instanceof Error ? e.message : String(e)}`;
+    vecIndexMsg.value = `Xóa sạch thất bại: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     vecClearing.value = false;
     void refreshVecBackend();
   }
 }
 
-/* —— Tạo đối thoại mới kèm dữ liệu —— */
+/* —— 带数据创建新对话 —— */
 const carrying = ref(false);
 const carryMsg = ref('');
 const carryConfirmOpen = ref(false);
-// 携带Kế hoạch:展开面板时实时算(纯读 chat,不缓存,避免切聊天后过期)
+// 携带计划:展开面板时实时算(纯读 chat,不缓存,避免切聊天后过期)
 const carryPlan = computed<CarryoverPlan>(() => computeCarryoverPlan());
 async function runCarryover() {
   carryConfirmOpen.value = false;
@@ -447,25 +447,25 @@ async function runCarryover() {
   carryMsg.value = '';
   try {
     const ok = await createNewChatWithCarryover();
-    carryMsg.value = ok ? 'Đã tạo cuộc trò chuyện mới.' : 'Tạo mới chưa hoàn tất (xem chi tiết trong thông báo).';
+    carryMsg.value = ok ? 'Đã tạo cuộc trò chuyện mới.' : 'Chưa tạo xong (xem thông báo để biết chi tiết).';
   } catch (e) {
-    carryMsg.value = `Tạo thất bại:${e instanceof Error ? e.message : String(e)}`;
+    carryMsg.value = `Tạo thất bại: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     carrying.value = false;
   }
 }
 
-/* —— Di chuyển từ bản cũ Horae —— */
+/* —— 从旧版 Horae 迁移 —— */
 const migrating = ref(false);
 const migrateMsg = ref('');
 const migrateConfirmOpen = ref(false);
-// 迁移Kế hoạch:展开面板时实时算(纯读当前 chat 的 horae_meta,不缓存)
+// 迁移计划:展开面板时实时算(纯读当前 chat 的 horae_meta,不缓存)
 const migratePlan = computed<MigrationPlan>(() => computeMigrationPlan());
 // 确认文案随「是否覆盖」变化
 const migrateConfirmText = computed(() =>
   migratePlan.value.willOverwrite
-    ? 'Cuộc trò chuyện hiện tại đã có dữ liệu Bách Bảo Thư, di chuyển sẽ ghi đè tóm tắt hiện có và ghi dữ liệu vào các tầng. Tiếp tục không?'
-    : 'Sẽ di chuyển dữ liệu cũ Horae trong cuộc trò chuyện hiện tại thành ký ức Bách Bảo Thư. Tiếp tục không?',
+    ? 'Cuộc trò chuyện hiện tại đã có dữ liệu Bách Bảo Thư, việc di chuyển sẽ ghi đè tóm tắt hiện có và ghi dữ liệu vào từng tầng. Tiếp tục?'
+    : 'Sẽ chuyển dữ liệu cũ của Horae trong cuộc trò chuyện này thành ký ức của Bách Bảo Thư. Tiếp tục?',
 );
 async function runMigrate() {
   migrateConfirmOpen.value = false;
@@ -473,21 +473,21 @@ async function runMigrate() {
   migrateMsg.value = '';
   try {
     const ok = await runHoraeMigration();
-    migrateMsg.value = ok ? 'Di chuyển hoàn tất.' : 'Di chuyển chưa hoàn tất (xem chi tiết trong thông báo).';
+    migrateMsg.value = ok ? 'Di chuyển xong.' : 'Chưa di chuyển xong (xem thông báo để biết chi tiết).';
   } catch (e) {
-    migrateMsg.value = `Di chuyển thất bại:${e instanceof Error ? e.message : String(e)}`;
+    migrateMsg.value = `Di chuyển thất bại: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     migrating.value = false;
   }
 }
 
-/* —— Loại trừ nhân vật:勾选的Tên nhân vật(含重名卡)的聊天里,记忆系统所Có功能都不生效。
-   按「Tên」排除,所以同名卡是一批一起排除。列表很长时易卡,故:① 仅在弹窗打开时取/去重Tên nhân vật;
+/* —— 排除角色:勾选的角色名(含重名卡)的聊天里,记忆系统所有功能都不生效。
+   按「名字」排除,所以同名卡是一批一起排除。列表很长时易卡,故:① 仅在弹窗打开时取/去重角色名;
    ② 带搜索框过滤;③ 用 v-show + 子串匹配,渲染量随搜索收敛。 —— */
 const excludeOpen = ref(false);
 const excludeSearch = ref('');
 
-// 弹窗打开时一次性算出去重后的Tên nhân vật(按名排序),Đóng后不再持Có,避免常驻大列表。
+// 弹窗打开时一次性算出去重后的角色名(按名排序),关闭后不再持有,避免常驻大列表。
 const charNames = computed<string[]>(() => {
   if (!excludeOpen.value) return [];
   const chars = getContext()?.characters ?? [];
@@ -523,12 +523,12 @@ function toggleExcluded(name: string) {
   else list.push(name);
 }
 
-/* —— 排除世界书:摘要/总结时不带这些整本世界书的条目。复刻Loại trừ nhân vật的搜索+勾选弹窗;
+/* —— 排除世界书:摘要/总结时不带这些整本世界书的条目。复刻排除角色的搜索+勾选弹窗;
    世界书名从 ST 的 getWorldInfoNames()(全部已加载的世界书文件)取。 —— */
 const excludeWorldOpen = ref(false);
 const excludeWorldSearch = ref('');
 
-// 旧版 ST(如 1.13.5)的 getContext() 没Có getWorldInfoNames,退而从主页面世界书
+// 旧版 ST(如 1.13.5)的 getContext() 没有 getWorldInfoNames,退而从主页面世界书
 // 下拉框 #world_editor_select 读选项文本(value="" 是占位项,跳过)。
 function readWorldNamesFromDom(): string[] {
   const opts = document.querySelectorAll<HTMLOptionElement>('#world_editor_select option');
@@ -539,7 +539,7 @@ function readWorldNamesFromDom(): string[] {
   return out;
 }
 
-// 弹窗打开时一次性取世界书名(去重去空、按名排序);Đóng后不持Có。
+// 弹窗打开时一次性取世界书名(去重去空、按名排序);关闭后不持有。
 const worldNames = computed<string[]>(() => {
   if (!excludeWorldOpen.value) return [];
   const getNames = getContext()?.getWorldInfoNames;
@@ -576,7 +576,7 @@ function toggleWorldExcluded(name: string) {
 }
 
 /* —— 排除世界书条目:按条目名(comment)过滤,复刻清洗标签的输入框+chips。
-   规则当正则,普通Tên即Bao gồm匹配;编译失败降级子串。 —— */
+   规则当正则,普通名字即包含匹配;编译失败降级子串。 —— */
 const wiPatternDraft = ref('');
 function addWiPattern() {
   const pat = wiPatternDraft.value.trim();
@@ -592,7 +592,7 @@ function removeWiPattern(pat: string) {
   if (idx >= 0) apiSettings.excludedWorldInfoPatterns.splice(idx, 1);
 }
 
-/* —— Nhãn làm sạch tùy chỉnh:用户填标签名(如 snow),清洗正文时把 <snow>…</snow> 整块删掉 —— */
+/* —— 自定义清洗标签:用户填标签名(如 snow),清洗正文时把 <snow>…</snow> 整块删掉 —— */
 const stripTagDraft = ref('');
 function addStripTag() {
   const tag = sanitizeTagName(stripTagDraft.value);
@@ -608,7 +608,7 @@ function removeStripTag(tag: string) {
   if (idx >= 0) apiSettings.customStripTags.splice(idx, 1);
 }
 
-// 点宏标签 → 插入到文本框光标处(Không có焦点则追加到末尾)
+// 点宏标签 → 插入到文本框光标处(无焦点则追加到末尾)
 function insertMacro(token: string) {
   const el = promptArea.value;
   if (!el) {
@@ -626,7 +626,7 @@ function insertMacro(token: string) {
   });
 }
 
-/* —— Chi tiết triệu hồi lần trước(调试面板):纯只读展示 recallDebug,reactive 自动刷新 —— */
+/* —— 上次召回详情(调试面板):纯只读展示 recallDebug,reactive 自动刷新 —— */
 function fmtRecallTime(at: number): string {
   if (!at) return '';
   const d = new Date(at);
@@ -637,13 +637,13 @@ function fmtRecallTime(at: number): string {
 function qLabel(queryIndex: number): string {
   return queryIndex >= 0 ? `Q${queryIndex + 1}` : '—';
 }
-const TIER_LABEL: Record<'full' | 'brief' | 'drop', string> = { full: 'Toàn văn', brief: 'Tóm tắt', drop: 'Loại bỏ' };
+const TIER_LABEL: Record<'full' | 'brief' | 'drop', string> = { full: 'Toàn văn', brief: 'Tóm tắt', drop: 'Bỏ' };
 // 状态语气:决定横幅左侧圆点的配色(成功/警示/失败/进行中)
 const recallStatusKind = computed<'ok' | 'warn' | 'fail' | 'pending'>(() => {
   const s = recallDebug.status;
-  if (s.includes('Thất bại')) return 'fail';
-  if (s.includes('Đang tiến hành')) return 'pending';
-  if (s.includes('Chưa triệu hồi') || s.includes('Chưa chèn')) return 'warn';
+  if (s.includes('thất bại') || s.includes('Thất bại')) return 'fail';
+  if (s.includes('Đang chạy')) return 'pending';
+  if (s.includes('Chưa truy hồi') || s.includes('không chèn gì')) return 'warn';
   return 'ok';
 });
 // 分数(0~1)→ 进度条宽度百分比;负分(如未知)按 0 处理
@@ -655,13 +655,13 @@ function scorePct(score: number): number {
 const DATA_MACROS = [
   {
     token: '{{bbsInjectedHistory}}',
-    title: 'Lịch sử tiêm thông thường',
-    desc: 'Giống với cách tiêm thông thường của Bách Bảo Thư, tự động bỏ qua các tóm tắt vẫn gửi toàn văn trong cửa sổ trượt.',
+    title: 'Cốt truyện chèn thông thường',
+    desc: 'Giống hệt phần Bách Bảo Thư chèn thông thường, tự bỏ qua các tóm tắt vẫn gửi toàn văn trong cửa sổ trượt.',
   },
   {
     token: '{{bbsHistory}}',
-    title: 'Toàn bộ lịch sử đã nén',
-    desc: 'Trả về toàn bộ tóm tắt và tổng kết hợp lệ của cuộc trò chuyện hiện tại, bao gồm cả các tầng đã có tóm tắt trong cửa sổ trượt.',
+    title: 'Toàn bộ cốt truyện đã nén',
+    desc: 'Trả về toàn bộ tóm tắt và tổng kết hợp lệ của cuộc trò chuyện này, gồm cả các tầng đã có tóm tắt trong cửa sổ trượt.',
   },
   {
     token: '{{bbsVars}}',
@@ -680,7 +680,7 @@ async function copyDataMacro(token: string) {
     await navigator.clipboard.writeText(token);
     toast(`Đã sao chép ${token}`, 'success');
   } catch {
-    toast('Sao chép thất bại, vui lòng tự chọn văn bản macro', 'error');
+    toast('Sao chép thất bại, hãy tự bôi đen phần macro để chép', 'error');
   }
 }
 
@@ -695,7 +695,7 @@ function exportPublicApiDocument() {
 
 <template>
   <section class="bbs-page">
-    <!-- 标题行右端显示版本号;Có更新时旁边出现「更新」按钮。 -->
+    <!-- 标题行右端显示版本号;有更新时旁边出现「更新」按钮。 -->
     <div class="bbs-page-head">
       <h2 class="bbs-title bbs-title-sub">Cài đặt</h2>
       <div class="bbs-ver-row">
@@ -716,18 +716,18 @@ function exportPublicApiDocument() {
           :title="`Cập nhật lên v${updateState.latest}`"
           @click="openUpdateConfirm"
         >
-          {{ updateState.updating ? 'Đang cập nhật...' : 'Cập nhật' }}
+          {{ updateState.updating ? 'Đang cập nhật…' : 'Cập nhật' }}
         </button>
       </div>
     </div>
     <hr class="bbs-rule" />
 
-    <!-- 总开关:整个插件的主控,Đóng即停止注入/摘要/总结/隐藏(已Có数据保留)。
+    <!-- 总开关:整个插件的主控,关闭即停止注入/摘要/总结/隐藏(已有数据保留)。
          单独抬出在折叠区之上,作为这页最显眼的一处决策。 -->
     <div class="bbs-master" :class="{ 'is-off': !apiSettings.enabled }">
       <span class="bbs-master-spine" aria-hidden="true"></span>
       <div class="bbs-master-text">
-        <span class="bbs-master-title">Bách Bảo Thư · Động cơ ký ức</span>
+        <span class="bbs-master-title">Bách Bảo Thư · Bộ máy ký ức</span>
       </div>
       <button
         type="button"
@@ -743,11 +743,11 @@ function exportPublicApiDocument() {
     </div>
 
     <div class="bbs-sections">
-      <!-- Cài đặt cơ bản -->
+      <!-- 基本设置 -->
       <Collapsible title="Cài đặt cơ bản" :open="false">
         <div class="bbs-field">
           <div class="bbs-field-head">
-            <span class="bbs-field-label">Chủ đề</span>
+            <span class="bbs-field-label">Giao diện</span>
           </div>
           <div class="bbs-segmented bbs-segmented-wrap">
             <button
@@ -766,7 +766,7 @@ function exportPublicApiDocument() {
 
         <div class="bbs-field">
           <div class="bbs-field-head">
-            <span class="bbs-field-label">Vị trí điều hướng</span>
+            <span class="bbs-field-label">Vị trí thanh điều hướng</span>
           </div>
           <div class="bbs-segmented">
             <button
@@ -783,36 +783,36 @@ function exportPublicApiDocument() {
         </div>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">Thiết bị di động nhấn điều hướng đóng cửa sổ</span>
+          <span class="bbs-field-label">Trên di động, nhấn nút điều hướng của trang hiện tại để đóng cửa sổ</span>
           <input v-model="ui.navTapClose" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Trên thiết bị di động, nhấn thêm lần nữa vào nút điều hướng trang hiện tại sẽ đóng toàn bộ cửa sổ, không cần với lên nút × ở góc trên. Có thể tắt nếu sợ chạm nhầm.</p>
+        <p class="bbs-field-hint">Trên di động, nhấn thêm một lần vào nút điều hướng của trang đang mở là đóng cả cửa sổ, khỏi phải với tới dấu × ở góc trên bên phải. Sợ bấm nhầm thì tắt đi.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">Hiển thị nút trên thanh đỉnh ST</span>
+          <span class="bbs-field-label">Hiện nút trên thanh trên cùng của ST</span>
           <input v-model="ui.showTopBar" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Thêm nút mở nhanh Bách Bảo Thư trên thanh điều hướng đỉnh quán trọ (bên trái quản lý thiết lập user), không cần nhấn đũa phép góc dưới bên trái mỗi lần. Lối vào đũa phép vẫn được giữ nguyên.</p>
+        <p class="bbs-field-hint">Thêm một nút mở nhanh Bách Bảo Thư vào thanh điều hướng trên cùng của SillyTavern (bên trái phần quản lý thiết lập người dùng), khỏi phải nhấn cây đũa phép ở góc dưới bên trái mỗi lần. Lối vào bằng đũa phép ở góc dưới bên trái vẫn giữ nguyên.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">Hiển thị nút phía trên khung trò chuyện</span>
+          <span class="bbs-field-label">Hiện nút phía trên ô chat</span>
           <input v-model="ui.showQuickReply" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Thêm nút 'Bách Bảo Thư' phía trên khung nhập liệu (cùng vị trí trả lời nhanh), đổi kiểu theo chủ đề quán trọ.</p>
+        <p class="bbs-field-hint">Thêm một nút 「Bách Bảo Thư」 phía trên ô nhập (cùng vị trí với Quick Reply), giao diện ăn theo theme của SillyTavern.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">Bật giao diện tầng</span>
+          <span class="bbs-field-label">Bật bảng điều khiển theo tầng</span>
           <input v-model="ui.showFloorPanel" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Thêm giao diện dưới mỗi tầng AI: Xem tóm tắt và thay đổi dữ liệu của tầng đó, đánh dấu nhanh 'Ngoại truyện'. Tầng ngoại truyện sẽ bị hệ thống ký ức bỏ qua hoàn toàn (không tóm tắt, tổng kết hay chèn vào ngữ cảnh), thích hợp cho tiểu kịch trường/ngoại truyện; hủy đánh dấu để khôi phục.</p>
+        <p class="bbs-field-hint">Thêm một bảng nhỏ bên dưới mỗi tầng AI: xem tóm tắt và biến động dữ liệu của tầng đó, và đánh dấu 「ngoại truyện」 chỉ bằng một nhấn. Tầng được đánh dấu ngoại truyện sẽ bị hệ thống ký ức bỏ qua hoàn toàn (không tóm tắt, không tổng kết, không chèn), hợp cho các đoạn ngoại truyện/tiểu phẩm; bỏ đánh dấu là khôi phục lại.</p>
 
-        <!-- Quả cầu lơ lửng màn hình:配置项多,收进可收缩小分组 -->
-        <Collapsible title="Quả cầu lơ lửng màn hình" :open="false">
+        <!-- 屏幕悬浮球:配置项多,收进可收缩小分组 -->
+        <Collapsible title="Nút nổi trên màn hình" :open="false">
           <label class="bbs-switch-row">
-            <span class="bbs-field-label">Hiển thị quả cầu lơ lửng trên màn hình</span>
+            <span class="bbs-field-label">Hiện nút nổi trên màn hình</span>
             <input v-model="ui.showOrb" type="checkbox" class="bbs-checkbox" />
           </label>
-          <p class="bbs-field-hint">Hiển thị quả cầu lơ lửng có thể kéo thả ở rìa màn hình, nhấn vào là mở Bách Bảo Thư. Kéo ra giữa để lơ lửng, kéo về cạnh trái/phải sẽ tự động bám cạnh.</p>
+          <p class="bbs-field-hint">Treo một nút nổi kéo được ở rìa màn hình, nhấn vào là mở Bách Bảo Thư. Kéo vào giữa thì nó nổi thường trực, kéo lại gần rìa trái/phải thì tự hít vào cạnh.</p>
 
           <!-- 形状:仅开启时可配 -->
           <div v-if="ui.showOrb" class="bbs-field">
@@ -840,7 +840,7 @@ function exportPublicApiDocument() {
               <span class="bbs-field-value">{{ ui.orbOpacity }}%</span>
             </div>
             <input v-model.number="ui.orbOpacity" type="range" min="20" max="100" step="1" class="bbs-range" />
-            <p class="bbs-field-hint">Độ mờ khi quả cầu đứng yên; sẽ hiển thị rõ hoàn toàn khi di chuột hoặc kéo thả.</p>
+            <p class="bbs-field-hint">Độ đục của nút nổi khi đứng yên; khi rê chuột lên hoặc đang kéo thì luôn hiện rõ hoàn toàn.</p>
           </div>
 
           <!-- 大小:仅开启时可配 -->
@@ -855,45 +855,45 @@ function exportPublicApiDocument() {
           <!-- 图标:仅开启时可配 -->
           <div v-if="ui.showOrb" class="bbs-orb-config">
             <div class="bbs-orb-preview" :class="[`shape-${ui.orbShape}`, { 'has-image': !!ui.orbImage }]">
-              <img v-if="ui.orbImage" :src="ui.orbImage" alt="Xem trước biểu tượng quả cầu lơ lửng" />
+              <img v-if="ui.orbImage" :src="ui.orbImage" alt="Xem trước biểu tượng nút nổi" />
               <Icon v-else name="bookmark" />
             </div>
             <div class="bbs-orb-config-actions">
               <button type="button" class="bbs-btn bbs-btn-sm bbs-btn-primary" :disabled="orbUploading" @click="pickOrbImage">
-                {{ orbUploading ? 'Đang tải lên...' : ui.orbImage ? 'Đổi biểu tượng' : 'Tải biểu tượng' }}
+                {{ orbUploading ? 'Đang tải lên…' : ui.orbImage ? 'Đổi biểu tượng' : 'Tải biểu tượng lên' }}
               </button>
               <button v-if="ui.orbImage" type="button" class="bbs-btn bbs-btn-sm" @click="resetOrbImage">Khôi phục mặc định</button>
             </div>
             <input ref="orbFileInput" type="file" accept="image/*" hidden @change="onOrbFileChange" />
           </div>
-          <p v-if="ui.showOrb" class="bbs-field-hint">Hỗ trợ ảnh tĩnh và ảnh động GIF (GIF giữ nguyên hoạt ảnh, ≤2MB). Biểu tượng được tải lên máy chủ quán trọ, đồng bộ qua các thiết bị; để trống sẽ dùng biểu tượng thẻ sách mặc định.</p>
+          <p v-if="ui.showOrb" class="bbs-field-hint">Hỗ trợ ảnh tĩnh và ảnh động GIF (GIF giữ được hoạt ảnh, ≤2MB). Biểu tượng được tải lên máy chủ SillyTavern nên đồng bộ giữa các thiết bị; để trống thì dùng biểu tượng bookmark mặc định.</p>
         </Collapsible>
       </Collapsible>
 
-      <!-- API phụ -->
+      <!-- 副 API -->
       <Collapsible title="API phụ" :open="false">
         <!-- 任务指派 -->
         <div class="bbs-field bbs-assign">
           <label class="bbs-assign-row">
-            <span class="bbs-field-label">Sử dụng cho tóm tắt</span>
+            <span class="bbs-field-label">Tóm tắt dùng</span>
             <select v-model="apiSettings.assignments.summary" class="bbs-input bbs-select">
-              <option value="">Đi theo API chính</option>
+              <option value="">Theo API chính</option>
               <option v-for="c in apiSettings.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </label>
           <label class="bbs-assign-row">
-            <span class="bbs-field-label">Sử dụng cho tổng kết</span>
+            <span class="bbs-field-label">Tổng kết dùng</span>
             <select v-model="apiSettings.assignments.resummary" class="bbs-input bbs-select">
-              <option value="">Đi theo API chính</option>
+              <option value="">Theo API chính</option>
               <option v-for="c in apiSettings.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </label>
         </div>
-        <p class="bbs-field-hint">Khi không chỉ định kênh sẽ đi theo API chính: trực tiếp dùng API đang sử dụng trên giao diện chính (Hoàn thiện trò chuyện / Hoàn thiện văn bản) để tóm tắt, không cần cấu hình thêm. Nếu muốn dùng mô hình khác, hãy tạo kênh phụ bên dưới để chỉ định.</p>
+        <p class="bbs-field-hint">Khi không chỉ định kênh thì dùng theo API chính: mượn thẳng API mà giao diện chính của bạn đang dùng (chat completion/text completion) để chạy tóm tắt, không cần cấu hình gì thêm. Muốn dùng mô hình khác thì tạo kênh phụ ở dưới rồi chỉ định.</p>
 
         <hr class="bbs-rule" />
 
-        <!-- Kênh:顶部Thêm按钮 + 紧凑只读列表(点行进弹窗编辑),不再一长列表单平铺 -->
+        <!-- 渠道:顶部添加按钮 + 紧凑只读列表(点行进弹窗编辑),不再一长列表单平铺 -->
         <div class="bbs-channel-bar">
           <span class="bbs-field-label">Kênh</span>
           <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="addChannel('api')">
@@ -909,189 +909,194 @@ function exportPublicApiDocument() {
             </button>
           </li>
         </ul>
-        <p v-else class="bbs-field-hint">Chưa có kênh nào. Nhấn 'Thêm kênh' để cấu hình API dùng cho tóm tắt/tổng kết.</p>
+        <p v-else class="bbs-field-hint">Chưa có kênh nào. Nhấn 「Thêm kênh」 để cấu hình API dùng cho tóm tắt/tổng kết.</p>
       </Collapsible>
 
-      <!-- Cài đặt tóm tắt -->
+      <!-- 摘要设置 -->
       <Collapsible title="Cài đặt tóm tắt" :open="false">
         <label class="bbs-switch-row">
           <span class="bbs-field-label">Bật tự động tóm tắt</span>
           <input v-model="apiSettings.autoSummaryEnabled" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Bật để tự động tóm tắt và ẩn tầng cũ, đồng thời bật nhãn thời gian cốt truyện (mốc thời gian) và chặn tồn đọng (chặn gửi và nhắc bổ sung khi sót tóm tắt).</p>
+        <p class="bbs-field-hint">Bật lên thì tự động tóm tắt và ẩn các tầng cũ, đồng thời bật nhãn thời gian trong chính văn (mốc thời gian cốt truyện) và chặn khi tồn đọng (khi bỏ sót tóm tắt thì chặn gửi và nhắc bổ sung).</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Khung số chữ</span>
+          <span class="bbs-field-label">Mức số chữ</span>
           <select v-model="apiSettings.verbosity" class="bbs-input bbs-select bbs-select-narrow">
             <option value="detailed">Chi tiết</option>
-            <option value="concise">Tinh gọn</option>
+            <option value="concise">Ngắn gọn</option>
           </select>
         </label>
-        <p class="bbs-field-hint">Điều chỉnh nhanh số chữ mục tiêu cho Tóm tắt/Tổng kết/Tổng kết cấp hai. Chi tiết = Đầy đủ thông tin (Tóm tắt 150-300, Tổng kết 300-500 chữ); Tinh gọn = Tiết kiệm token (Tóm tắt 80-150, Tổng kết 150-300 chữ). Chỉ ảnh hưởng lời nhắc tích hợp, không ảnh hưởng mẫu tùy chỉnh.</p>
+        <p class="bbs-field-hint">Chỉnh số chữ mục tiêu của tóm tắt/tổng kết/tổng kết cấp hai chỉ bằng một nhấn. Chi tiết = đầy đủ thông tin (tóm tắt 150-300, tổng kết 300-500 chữ); Ngắn gọn = tiết kiệm token (tóm tắt 80-150, tổng kết 150-300 chữ). Chỉ ảnh hưởng tới prompt có sẵn, không ảnh hưởng mẫu tùy chỉnh.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Số tin nhắn AI gần đây giữ lại</span>
+          <span class="bbs-field-label">Số tin nhắn AI gần nhất giữ lại</span>
           <input v-model.number="apiSettings.keepRecent" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">Giữ lại ngần này tin nhắn AI gửi toàn văn, phần vượt quá sẽ tự động ẩn và gửi tóm tắt.</p>
+        <p class="bbs-field-hint">Giữ bao nhiêu tin nhắn AI gửi nguyên toàn văn; phần vượt quá sẽ tự động bị ẩn và gửi tóm tắt thay thế.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Số tin nhắn AI mỗi lần tổng kết</span>
           <input v-model.number="apiSettings.leafBatchThreshold" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">Mỗi lần tổng kết ngần này tóm tắt, không tính tầng user, 0 là tắt tự động tổng kết.</p>
+        <p class="bbs-field-hint">Mỗi lần tổng kết bao nhiêu tóm tắt, không tính các tầng của người dùng; 0 là tắt tổng kết tự động.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">总结时保留摘要数</span>
+          <span class="bbs-field-label">Số tóm tắt giữ lại khi tổng kết</span>
           <input v-model.number="apiSettings.leafKeepRecent" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">总结时在末尾保留这么多条摘要不压缩,让隐藏区始终留一截细节、避免总结后信息断崖。例:每次总结 12、这里填 3,则攒够 15 条才总结,压最旧 12 条,留最新 3 条摘要。0 为攒够即全压(旧行为),默认 3。</p>
+        <p class="bbs-field-hint">Khi tổng kết thì chừa lại bấy nhiêu tóm tắt ở cuối không nén, để vùng bị ẩn luôn còn một đoạn chi tiết, tránh hụt thông tin đột ngột sau khi tổng kết. Ví dụ: mỗi lần tổng kết 12, ô này điền 3, thì phải gom đủ 15 mới tổng kết, nén 12 mục cũ nhất, giữ lại 3 tóm tắt mới nhất. Điền 0 là gom đủ thì nén hết (cách cũ), mặc định 3.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Tổng kết cấp hai</span>
           <input v-model.number="apiSettings.resummaryThreshold" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">L1 总结达到多少条后压成一条 L2,0 为关闭。默认 7。</p>
+        <p class="bbs-field-hint">Đạt bao nhiêu tổng kết L1 thì nén thành một L2; 0 là tắt. Mặc định 7.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">高层总结</span>
+          <span class="bbs-field-label">Tổng kết tầng cao</span>
           <input v-model.number="apiSettings.higherResummaryThreshold" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">L2 及以上总结达到多少条后再压一层。高层正文更长,建议使用较小阈值；0 为关闭,默认 3。</p>
+        <p class="bbs-field-hint">Đạt bao nhiêu tổng kết từ L2 trở lên thì nén thêm một tầng. Nội dung tầng cao dài hơn nên khuyên đặt ngưỡng nhỏ; 0 là tắt, mặc định 3.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Đính kèm kế hoạch gần đây đã hoàn thành</span>
+          <span class="bbs-field-label">Kèm theo kế hoạch vừa hoàn tất</span>
           <input v-model.number="apiSettings.recentResolvedPlansCount" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">Đính kèm 'Kế hoạch/Huyền niệm đã hoàn thành' vào bản sao lưu trạng thái, nhắc AI không thúc đẩy hay ghi lặp lại những việc vừa giải quyết; đính kèm đồng thời vào cả mô hình chính và API phụ tóm tắt. Lấy tối đa ngần này mục gần nhất cho kế hoạch và huyền niệm (ví dụ điền 5 = tối đa 5 kế hoạch + 5 huyền niệm). 0 là không đính kèm, mặc định là 5.</p>
+        <p class="bbs-field-hint">Kèm 「kế hoạch/huyền niệm đã hoàn tất」 vào ảnh chụp trạng thái để nhắc AI đừng coi việc vừa khép lại là còn dang dở rồi đẩy tiếp hay ghi lặp; cả phần chèn cho mô hình chính lẫn API phụ tóm tắt đều được kèm. Kế hoạch và huyền niệm mỗi loại lấy bấy nhiêu mục gần nhất (ví dụ điền 5 = tối đa 5 kế hoạch + 5 huyền niệm). 0 là không kèm, mặc định 5.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Số lần thử lại khi thất bại</span>
           <input v-model.number="apiSettings.summaryMaxRetries" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">Số lần thử lại tối đa khi yêu cầu tóm tắt/tổng kết thất bại (báo lỗi hoặc không phân tích được nội dung), 0 là không thử lại. Mặc định 1.</p>
+        <p class="bbs-field-hint">Khi yêu cầu tóm tắt/tổng kết thất bại (báo lỗi hoặc nội dung trả về không phân tích được) thì thử lại thêm tối đa mấy lần; 0 là không thử lại. Mặc định 1.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Bổ sung hàng loạt · Số chữ mỗi lô</span>
+          <span class="bbs-field-label">Bổ sung hàng loạt · số chữ mỗi lô</span>
           <input v-model.number="apiSettings.batchMaxChars" class="bbs-input bbs-num" type="number" min="500" step="500" />
         </label>
-        <p class="bbs-field-hint">Khi bổ sung tóm tắt hàng loạt, mỗi yêu cầu gom tối đa ngần này chữ (sau khi làm sạch) thì chia lô. Càng lớn càng tiết kiệm token/càng nhanh, nhưng quá lớn sẽ khiến AI phân tâm, giảm chất lượng. Mặc định 30000.</p>
+        <p class="bbs-field-hint">Khi bổ sung tóm tắt hàng loạt, mỗi yêu cầu gom tối đa bấy nhiêu chữ chính văn (sau khi làm sạch) thì cắt sang lô mới. Càng lớn càng tiết kiệm token và càng nhanh, nhưng lớn quá thì AI mất tập trung, chất lượng giảm. Mặc định 30000.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Bổ sung hàng loạt · Giới hạn số tầng mỗi lô</span>
+          <span class="bbs-field-label">Bổ sung hàng loạt · số tầng tối đa mỗi lô</span>
           <input v-model.number="apiSettings.batchMaxFloors" class="bbs-input bbs-num" type="number" min="1" />
         </label>
-        <p class="bbs-field-hint">Khi số chữ chưa đạt giới hạn, đạt số tầng này cũng chia lô, làm phương án dự phòng. Mặc định 10.</p>
+        <p class="bbs-field-hint">Khi số chữ chưa chạm ngưỡng mà số tầng đã tới mức này thì vẫn cắt lô, coi như phương án dự phòng. Mặc định 10.</p>
       </Collapsible>
 
       <!-- 注入设置 -->
-      <Collapsible title="注入设置" :open="false">
-        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关<strong>只影响主模型看到的内容</strong>:副 API 摘要始终能看到全量状态、照常记录,关闭某项不会导致重复记录。时间/地点、计划/悬念与自定义变量保持常驻,不在此处开关。</p>
+      <Collapsible title="Cài đặt chèn ký ức" :open="false">
+        <p class="bbs-field-hint">Chọn những khối trạng thái nào được chèn vào hội thoại chính (yêu cầu sinh chính văn). Các công tắc này <strong>chỉ ảnh hưởng tới thứ mô hình chính nhìn thấy</strong>: API phụ dùng để tóm tắt vẫn luôn thấy toàn bộ trạng thái và ghi chép như thường, tắt mục nào cũng không gây ghi lặp. Thời gian/địa điểm, kế hoạch/huyền niệm và biến số tùy chỉnh luôn thường trực, không bật tắt ở đây.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">仅注入剧情摘要</span>
+          <span class="bbs-field-label">Chỉ chèn tóm tắt cốt truyện</span>
           <input v-model="apiSettings.summaryOnlyMode" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">兼容角色卡自带的变量系统。开启后仍会分析、保存并在柏宝书内展示物品、角色、场景、计划和变量,但不再把当前状态注入主模型(下方各块开关也随之不生效),也不再向后续楼层正文写入物品/变量变动旁注。已有楼层中的旁注不会主动清理;场景页的「前往」功能不受影响。</p>
+        <p class="bbs-field-hint">Dùng để tương thích với hệ thống biến số sẵn có của thẻ nhân vật. Bật lên thì vẫn phân tích, lưu và hiển thị vật phẩm, nhân vật, bối cảnh, kế hoạch và biến số trong Bách Bảo Thư, nhưng không chèn trạng thái hiện tại vào mô hình chính nữa (các công tắc bên dưới cũng theo đó mà mất tác dụng), đồng thời không ghi chú thích biến động vật phẩm/biến số vào chính văn của các tầng sau. Chú thích ở những tầng đã có sẽ không bị dọn đi; chức năng 「Đi tới」 ở trang Bối cảnh không bị ảnh hưởng.</p>
 
         <hr class="bbs-rule" />
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">眼下局势</span>
+          <span class="bbs-field-label">Cục diện trước mắt</span>
           <input v-model="apiSettings.injection.sceneFocus" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">当前互动局势卡:局面、在场人、当前焦点、互动张力与即将发生之事,衔接当下场面。</p>
+        <p class="bbs-field-hint">Thẻ cục diện tương tác hiện tại: cục diện, người có mặt, tiêu điểm hiện tại, sức căng tương tác và việc sắp xảy ra, giúp nối liền màn diễn đang diễn ra.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">生活档案</span>
+          <span class="bbs-field-label">Hồ sơ đời sống</span>
           <input v-model="apiSettings.injection.lifeDetails" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">主角生活细节的注入开关。记录始终开启(AI 照常积累档案,可在角色页管理);关闭后只是不再发给主模型,重开即可恢复注入。</p>
+        <p class="bbs-field-hint">Công tắc chèn chi tiết đời sống của nhân vật chính. Việc ghi chép luôn bật (AI vẫn tích lũy hồ sơ như thường, quản lý ở trang Nhân vật); tắt đi chỉ là không gửi cho mô hình chính nữa, bật lại là chèn tiếp.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">主角信息</span>
+          <span class="bbs-field-label">Thông tin nhân vật chính</span>
           <input v-model="apiSettings.injection.protagonist" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">主角当前状态:性别、年龄、身份、外貌、着装、状态。自包含,不依赖场景信息。</p>
+        <p class="bbs-field-hint">Trạng thái hiện tại của nhân vật chính: giới tính, tuổi, thân phận, ngoại hình, trang phục, trạng thái. Tự đủ, không phụ thuộc thông tin bối cảnh.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">场景信息</span>
+          <span class="bbs-field-label">Thông tin bối cảnh</span>
           <input v-model="apiSettings.injection.scenes" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">当前地点与祖先链(详细)+ 其他已知地点(仅名称)。<strong>NPC 名册与物品信息的在场/可达判定都依赖场景树,关闭此项后这两项也随之不注入。</strong></p>
+        <p class="bbs-field-hint">Địa điểm hiện tại cùng chuỗi cấp trên (chi tiết) + các địa điểm đã biết khác (chỉ tên). <strong>Việc xác định có mặt/với tới được của danh sách NPC và thông tin vật phẩm đều dựa vào cây bối cảnh, nên tắt mục này thì hai mục kia cũng không được chèn.</strong></p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">NPC 名册</span>
+          <span class="bbs-field-label">Danh sách NPC</span>
           <input v-model="apiSettings.injection.npcs" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
         </label>
-        <p class="bbs-field-hint">在场角色全量、同区域从简、不在场仅名与身份;依赖场景信息。</p>
+        <p class="bbs-field-hint">Nhân vật có mặt thì gửi đầy đủ, cùng khu vực thì gửi rút gọn, không có mặt thì chỉ gửi tên và thân phận; phụ thuộc thông tin bối cảnh.</p>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">物品信息</span>
+          <span class="bbs-field-label">Thông tin vật phẩm</span>
           <input v-model="apiSettings.injection.items" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
         </label>
-        <p class="bbs-field-hint">随身/可达物品发全量,他处寄存仅名与数量;依赖场景信息。</p>
+        <p class="bbs-field-hint">Vật phẩm mang theo người hoặc với tới được thì gửi đầy đủ, vật gửi ở nơi khác chỉ gửi tên và số lượng; phụ thuộc thông tin bối cảnh.</p>
       </Collapsible>
 
       <!-- 排除角色 -->
       <Collapsible title="Loại trừ nhân vật" :open="false">
-        <p class="bbs-field-hint">Trong cuộc trò chuyện có tên nhân vật được chọn (bao gồm thẻ trùng tên), toàn bộ tính năng của Bách Bảo Thư sẽ không kích hoạt —— không tóm tắt, không ẩn, không chèn, không chặn. Thích hợp cho các thẻ công cụ, không cần ghi nhớ.</p>
+        <p class="bbs-field-hint">Trong các cuộc trò chuyện thuộc về những tên nhân vật được đánh dấu (kể cả các thẻ trùng tên), mọi chức năng của Bách Bảo Thư đều không hoạt động — không tóm tắt, không ẩn, không chèn, không chặn. Hợp với những nhân vật mang tính công cụ, không cần ký ức.</p>
         <div class="bbs-channel-bar">
           <span class="bbs-field-label">
-            Đã loại trừ {{ apiSettings.excludedChars.length }} nhân vật
+            Đã loại trừ {{ apiSettings.excludedChars.length }}
           </span>
           <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="openExclude">
-            <Icon name="edit" /> Chỉnh sửa danh sách
+            <Icon name="edit" /> Sửa danh sách
           </button>
         </div>
         <ul v-if="apiSettings.excludedChars.length" class="bbs-exclude-chips">
           <li v-for="name in apiSettings.excludedChars" :key="name" class="bbs-exclude-chip">
             <span class="bbs-exclude-chip-name">{{ name }}</span>
-            <button class="bbs-exclude-chip-x" type="button" title="Xóa khỏi danh sách" @click="toggleExcluded(name)">
+            <button class="bbs-exclude-chip-x" type="button" title="Bỏ khỏi danh sách" @click="toggleExcluded(name)">
               <Icon name="close" />
             </button>
           </li>
         </ul>
-        <p v-else class="bbs-field-hint">Danh sách trống, toàn bộ nhân vật đều kích hoạt hệ thống ký ức.</p>
+        <p v-else class="bbs-field-hint">Danh sách trống, mọi nhân vật đều bật hệ thống ký ức.</p>
       </Collapsible>
 
-      <!-- Loại trừ nội dung thế giới thư -->
-      <Collapsible title="Loại trừ nội dung thế giới thư" :open="false">
+      <!-- 排除世界书内容 -->
+      <Collapsible title="Loại trừ nội dung World Info" :open="false">
         <p class="bbs-field-hint">
-          Khi tóm tắt/tổng kết sẽ kích hoạt Thế giới thư làm tài liệu tham khảo. Tại đây bạn có thể loại bỏ các mục không hữu ích cho ký ức cốt truyện —— chẳng hạn như Kiến thức bổ sung, giải thích quy tắc gắn toàn cục..., vừa tiết kiệm token vừa tránh nhiễu. Chỉ ảnh hưởng đến API phụ tóm tắt, không làm thay đổi Thế giới thư trong cuộc trò chuyện chính của bạn.
+          Khi tóm tắt / tổng kết, World Info sẽ được kích hoạt làm tài liệu tham khảo. Ở đây bạn có thể loại bỏ những mục vô ích với ký ức cốt truyện — như sách kiến thức bổ sung gắn toàn cục,
+          các mục giải thích luật lệ... vừa tiết kiệm token vừa tránh gây nhiễu. Chỉ ảnh hưởng tới API phụ dùng để tóm tắt, không đụng tới World Info trong hội thoại chính của bạn.
         </p>
 
-        <!-- Kết xuất mẫu Thế giới thư: phối hợp với plugin ST-Prompt-Template -->
+        <!-- 渲染世界书模板:配合「提示词模板(ST-Prompt-Template)」等插件 -->
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">Kết xuất mẫu Thế giới thư</span>
+          <span class="bbs-field-label">Kết xuất mẫu World Info</span>
           <input v-model="apiSettings.renderWorldInfoTemplates" type="checkbox" class="bbs-checkbox" />
         </label>
         <p class="bbs-field-hint">
-          开启后会兼容提示词模板（ejs）的世界书条目
+          Bật lên sẽ tương thích với các mục World Info dùng mẫu prompt (ejs)
         </p>
 
-        <!-- 整本排除:复刻Loại trừ nhân vật的搜索+勾选弹窗 -->
+        <hr class="bbs-rule" />
+
+        <!-- 整本排除:复刻排除角色的搜索+勾选弹窗 -->
         <div class="bbs-channel-bar">
-          <span class="bbs-field-label">Loại trừ nguyên bộ · Đã chọn {{ apiSettings.excludedWorldNames.length }} bộ</span>
+          <span class="bbs-field-label">Loại trừ cả quyển · đã chọn {{ apiSettings.excludedWorldNames.length }}</span>
           <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="openExcludeWorld">
-            <Icon name="edit" /> Chỉnh sửa danh sách
+            <Icon name="edit" /> Sửa danh sách
           </button>
         </div>
         <ul v-if="apiSettings.excludedWorldNames.length" class="bbs-exclude-chips">
           <li v-for="name in apiSettings.excludedWorldNames" :key="name" class="bbs-exclude-chip">
             <span class="bbs-exclude-chip-name">{{ name }}</span>
-            <button class="bbs-exclude-chip-x" type="button" title="Xóa khỏi danh sách" @click="toggleWorldExcluded(name)">
+            <button class="bbs-exclude-chip-x" type="button" title="Bỏ khỏi danh sách" @click="toggleWorldExcluded(name)">
               <Icon name="close" />
             </button>
           </li>
         </ul>
-        <p v-else class="bbs-field-hint">Chưa loại trừ thế giới thư nào, toàn bộ mục kích hoạt sẽ được đưa vào tham khảo tóm tắt.</p>
+        <p v-else class="bbs-field-hint">Chưa loại trừ World Info nào, mọi mục được kích hoạt đều vào phần tham khảo khi tóm tắt.</p>
 
         <hr class="bbs-rule" />
 
-        <!-- Lọc theo tên mục:复刻清洗标签的输入框 + chips -->
+        <!-- 按条目名过滤:复刻清洗标签的输入框 + chips -->
         <div class="bbs-field-head">
           <span class="bbs-field-label">Lọc theo tên mục</span>
         </div>
         <p class="bbs-field-hint">
-          Điền tên ghi chú (comment) của mục sẽ khớp theo kiểu <strong>Chứa</strong> (không phân biệt hoa thường) —— ví dụ điền <code>Bổ sung</code> sẽ khớp các mục như "Thiết lập Bổ sung". Cũng hỗ trợ biểu thức chính quy: <code>^Quy_tắc</code> nghĩa là bắt đầu bằng từ "Quy_tắc". Áp dụng cho các quyển Thế giới thư chưa bị loại trừ toàn bộ ở trên. Mặc định thiết lập sẵn một dòng <code>\[mvu[\s\S]*?\]</code>, lọc các mục cơ chế của khung Biến số MVU; nếu không cần bạn có thể xóa trực tiếp.
+          Điền tên ghi chú của mục (comment) là khớp theo kiểu <strong>chứa</strong> (không phân biệt hoa thường) — ví dụ điền <code>bổ sung</code> sẽ trúng 「thiết lập bổ sung」.
+          Cũng hỗ trợ biểu thức chính quy: <code>^luật</code> nghĩa là bắt đầu bằng 「luật」. Áp dụng cho các World Info chưa bị loại trừ cả quyển ở trên.
+          Mặc định có sẵn một mục <code>\[mvu[\s\S]*?\]</code> để lọc các mục cơ chế của khung biến số MVU; không cần thì xóa đi.
         </p>
         <div class="bbs-striptag-bar">
           <input
             v-model="wiPatternDraft"
             class="bbs-input"
             type="text"
-            placeholder="Tên mục hoặc regex, ví dụ Phụ trợ hoặc ^Quy_tắc"
+            placeholder="Tên mục hoặc regex, ví dụ: bổ sung hoặc ^luật"
             @keydown.enter.prevent="addWiPattern"
           />
           <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="addWiPattern">
@@ -1101,18 +1106,20 @@ function exportPublicApiDocument() {
         <ul v-if="apiSettings.excludedWorldInfoPatterns.length" class="bbs-exclude-chips">
           <li v-for="pat in apiSettings.excludedWorldInfoPatterns" :key="pat" class="bbs-exclude-chip">
             <span class="bbs-exclude-chip-name">{{ pat }}</span>
-            <button class="bbs-exclude-chip-x" type="button" title="Xóa bỏ" @click="removeWiPattern(pat)">
+            <button class="bbs-exclude-chip-x" type="button" title="Gỡ bỏ" @click="removeWiPattern(pat)">
               <Icon name="close" />
             </button>
           </li>
         </ul>
-        <p v-else class="bbs-field-hint">Chưa có quy tắc tên mục.</p>
+        <p v-else class="bbs-field-hint">Chưa có quy tắc tên mục nào.</p>
       </Collapsible>
 
-      <!-- Nhãn làm sạch tùy chỉnh -->
-      <Collapsible title="Nhãn làm sạch tùy chỉnh" :open="false">
+      <!-- 自定义清洗标签 -->
+      <Collapsible title="Nhãn cần làm sạch tùy chỉnh" :open="false">
         <p class="bbs-field-hint">
-          Nếu trong văn bản cốt truyện có lẫn các khối định dạng do plugin khác / thế giới thư viết (như thanh trạng thái <code>&lt;snow&gt;…&lt;/snow&gt;</code>), bạn có thể điền tên thẻ vào đây (chỉ điền <code>snow</code>, không kèm dấu ngoặc nhọn), khi tóm tắt, lập chỉ mục vector và triệu hồi sẽ xóa toàn bộ khối cùng nội dung bên trong. Sau khi điều chỉnh sẽ có hiệu lực ngay lập tức cho **triệu hồi** (kho vector lưu nguyên văn, khi triệu hồi mới làm sạch), không cần tái lập chỉ mục.
+          Nếu trong chính văn có lẫn các khối định dạng do plugin/World Info khác ghi vào (ví dụ thanh trạng thái <code>&lt;snow&gt;…&lt;/snow&gt;</code>),
+          bạn có thể điền tên nhãn vào đây (chỉ điền <code>snow</code>, không kèm dấu ngoặc nhọn); khi tóm tắt, lập chỉ mục vectơ và truy hồi sẽ xóa cả khối lẫn nội dung bên trong.
+          Sửa xong là có hiệu lực ngay với **truy hồi** (kho vectơ lưu nguyên văn, lúc truy hồi mới làm sạch), không cần dựng lại chỉ mục.
         </p>
         <div class="bbs-striptag-bar">
           <input
@@ -1129,16 +1136,16 @@ function exportPublicApiDocument() {
         <ul v-if="apiSettings.customStripTags.length" class="bbs-exclude-chips">
           <li v-for="tag in apiSettings.customStripTags" :key="tag" class="bbs-exclude-chip">
             <span class="bbs-exclude-chip-name">&lt;{{ tag }}&gt;</span>
-            <button class="bbs-exclude-chip-x" type="button" title="Xóa bỏ" @click="removeStripTag(tag)">
+            <button class="bbs-exclude-chip-x" type="button" title="Gỡ bỏ" @click="removeStripTag(tag)">
               <Icon name="close" />
             </button>
           </li>
         </ul>
-        <p v-else class="bbs-field-hint">Chưa có nhãn tùy chỉnh. Chỉ làm sạch tích hợp (chuỗi suy nghĩ, ghi chú, chú giải vật phẩm...) có hiệu lực.</p>
+        <p v-else class="bbs-field-hint">Chưa có nhãn tùy chỉnh nào. Chỉ phần làm sạch có sẵn (chuỗi suy nghĩ, chú thích, chú thích vật phẩm...) hoạt động.</p>
       </Collapsible>
 
-      <!-- Lời nhắc tùy chỉnh -->
-      <Collapsible title="Lời nhắc tùy chỉnh" :open="false">
+      <!-- 自定义提示词 -->
+      <Collapsible title="Prompt tùy chỉnh" :open="false">
         <ul class="bbs-prompt-list">
           <li v-for="m in PROMPT_METAS" :key="m.key" class="bbs-prompt-item">
             <button class="bbs-prompt-open" type="button" @click="openPrompt(m)">
@@ -1152,7 +1159,7 @@ function exportPublicApiDocument() {
         </ul>
       </Collapsible>
 
-      <!-- Ký ức vectơ -->
+      <!-- 向量记忆 -->
       <Collapsible title="Ký ức vectơ" :open="false">
         <label class="bbs-switch-row bbs-vec-enable">
           <span class="bbs-field-label">Bật ký ức vectơ</span>
@@ -1162,7 +1169,7 @@ function exportPublicApiDocument() {
         <hr class="bbs-rule bbs-vec-enable-rule" />
 
         <!-- 三个端点:Embedding 必填;Rerank/Query 地址留空 = 整体复用 Embedding。
-             卡片自身可折叠(点标题栏),Không có额外外框;副标显当前Mô hình,收起也看得出配没配。 -->
+             卡片自身可折叠(点标题栏),无额外外框;副标显当前模型,收起也看得出配没配。 -->
         <div
           v-for="role in VECTOR_ROLES"
           :key="role.key"
@@ -1182,14 +1189,14 @@ function exportPublicApiDocument() {
           <div class="bbs-vec-ep-outer">
             <div class="bbs-vec-ep-inner">
           <div class="bbs-vec-ep-body">
-          <p v-if="role.key !== 'embedding'" class="bbs-field-hint">Để trống địa chỉ / khóa sẽ dùng lại Embedding; mô hình vẫn cần điền riêng.</p>
+          <p v-if="role.key !== 'embedding'" class="bbs-field-hint">Để trống địa chỉ / khóa thì dùng lại của Embedding; riêng mô hình vẫn phải điền cho từng vai trò.</p>
 
           <label class="bbs-modal-field">
             <span class="bbs-modal-label">Địa chỉ API</span>
             <input
               v-model="apiSettings.vector[role.key].url"
               class="bbs-input"
-              :placeholder="role.key === 'embedding' ? 'Ví dụ: https://api.openai.com/v1' : 'Để trống = dùng lại địa chỉ Embedding'"
+              :placeholder="role.key === 'embedding' ? 'Ví dụ https://api.openai.com/v1' : 'Để trống = dùng lại địa chỉ của Embedding'"
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
@@ -1201,7 +1208,7 @@ function exportPublicApiDocument() {
                 v-model="apiSettings.vector[role.key].key"
                 class="bbs-input"
                 :type="vecShowKey[role.key] ? 'text' : 'password'"
-                :placeholder="role.key === 'embedding' ? 'Khóa API' : 'Để trống = dùng lại khóa Embedding'"
+                :placeholder="role.key === 'embedding' ? 'Khóa API' : 'Để trống = dùng lại khóa của Embedding'"
                 :disabled="!apiSettings.vector.enabled"
               />
               <button
@@ -1215,8 +1222,8 @@ function exportPublicApiDocument() {
             </div>
           </label>
 
-          <!-- Mô hình:三个Nhân vật各自独立(embedding/rerank/query Mô hình本就不同),都要单独选,从不复用。
-               拉取走「该Nhân vật的地址/密钥」,留空则自动用 Embedding 的地址/密钥去拉。 -->
+          <!-- 模型:三个角色各自独立(embedding/rerank/query 模型本就不同),都要单独选,从不复用。
+               拉取走「该角色的地址/密钥」,留空则自动用 Embedding 的地址/密钥去拉。 -->
           <label class="bbs-modal-field">
             <span class="bbs-modal-label">Mô hình</span>
             <div class="bbs-model-row">
@@ -1224,7 +1231,7 @@ function exportPublicApiDocument() {
                 <input
                   v-model="apiSettings.vector[role.key].model"
                   class="bbs-input"
-                  :placeholder="(vecModels[role.key]?.length) ? 'Tìm kiếm hoặc nhập tên mô hình...' : 'Tên mô hình, hoặc nhấn bên phải để tải'"
+                  :placeholder="(vecModels[role.key]?.length) ? 'Tìm hoặc nhập tên mô hình…' : 'Tên mô hình, hoặc nhấn nút bên phải để tải về'"
                   :disabled="!apiSettings.vector.enabled"
                   @focus="openVecModelMenu(role.key)"
                   @input="vecModelQuery = apiSettings.vector[role.key].model; vecModelMenuOpen = role.key"
@@ -1252,7 +1259,7 @@ function exportPublicApiDocument() {
               <button
                 class="bbs-icon-mini"
                 type="button"
-                :title="vecLoadingModels[role.key] ? 'Đang tải...' : 'Tải danh sách mô hình'"
+                :title="vecLoadingModels[role.key] ? 'Đang tải…' : 'Tải danh sách mô hình'"
                 :disabled="!apiSettings.vector.enabled || vecLoadingModels[role.key]"
                 @click="pullVecModels(role.key)"
               >
@@ -1286,7 +1293,7 @@ function exportPublicApiDocument() {
               />
             </label>
             <label v-if="role.key === 'queryRewrite'" class="bbs-vec-io-item">
-              <span class="bbs-modal-label">最大输出 token</span>
+              <span class="bbs-modal-label">Token đầu ra tối đa</span>
               <input
                 v-model.number="apiSettings.vector.queryRewriteMaxTokens"
                 class="bbs-input bbs-num-sm"
@@ -1300,7 +1307,7 @@ function exportPublicApiDocument() {
           <!-- 破限:仅 Query 重写(三角色里只有它生成文本)。 -->
           <template v-if="role.key === 'queryRewrite'">
             <label class="bbs-switch-row">
-              <span class="bbs-field-label">启用破限</span>
+              <span class="bbs-field-label">Bật phá giới hạn</span>
               <input
                 v-model="apiSettings.vector.queryRewriteJailbreak"
                 type="checkbox"
@@ -1309,7 +1316,7 @@ function exportPublicApiDocument() {
               />
             </label>
             <p class="bbs-field-hint">
-              使用 Gemini 等模型作为重写模型时,开启这个选项,并把最大 Token 改为 65535。
+              Khi dùng các mô hình như Gemini làm mô hình viết lại, hãy bật tùy chọn này và đổi Token tối đa thành 65535.
             </p>
           </template>
           </div>
@@ -1319,21 +1326,22 @@ function exportPublicApiDocument() {
 
         <hr class="bbs-rule" />
 
-        <!-- Tham số triệu hồi:机制说明 + 进阶旋钮整体折叠,Mặc định收起,不淹没上方端点配置。 -->
-        <Collapsible title="Tham số triệu hồi" :open="false">
+        <!-- 召回参数:机制说明 + 进阶旋钮整体折叠,默认收起,不淹没上方端点配置。 -->
+        <Collapsible title="Tham số truy hồi" :open="false">
           <div class="bbs-vec-recall" :class="{ 'is-disabled': !apiSettings.vector.enabled }">
             <p class="bbs-field-hint">
-              Trước tiên tính độ tương đồng embedding cho toàn bộ chỉ mục vector, lấy số lượng mục có điểm cao nhất đưa vào xếp hạng lại (rerank); sau khi rerank chấm điểm sẽ chia hai mức: điểm cao sẽ gửi toàn bộ nguyên văn, điểm thấp hơn một chút nhưng vẫn vượt ngưỡng embedding sẽ gửi bản tóm tắt; tổng hai mức không vượt quá "Số mục triệu hồi tối đa".
+              Trước tiên tính độ tương đồng embedding trên toàn bộ chỉ mục vectơ, lấy vài mục điểm cao nhất đưa vào rerank; sau khi rerank chấm điểm thì chia hai mức:
+              mục điểm cao gửi nguyên toàn văn, mục điểm thấp hơn nhưng vẫn qua ngưỡng embedding thì gửi tóm tắt; tổng hai mức không vượt quá 「Số mục truy hồi cuối cùng」.
             </p>
 
             <p class="bbs-field-hint">
-              Trước khi tạo câu trả lời, dùng mô hình nhỏ (phần "Viết lại truy vấn" ở trên) viết lại tình tiết hiện tại thành nhiều truy vấn tìm kiếm, giúp triệu hồi đa luồng toàn diện hơn.
-              <strong>Viết lại truy vấn là bước bắt buộc của triệu hồi, cần cấu hình mô hình 'Viết lại truy vấn'; nếu không cấu hình hoặc viết lại thất bại thì lượt này không triệu hồi.</strong>
-              Mỗi hiệp sẽ thêm một lần gọi mô hình nhỏ (tăng nhẹ độ trễ).
+              Trước khi sinh nội dung, dùng mô hình nhỏ (phần 「Viết lại Query」 ở trên) để viết lại cốt truyện hiện tại thành nhiều query tìm kiếm, truy hồi nhiều hướng nên đầy đủ hơn.
+              <strong>Viết lại truy vấn là bước bắt buộc của truy hồi, phải cấu hình sẵn mô hình 「Viết lại Query」; chưa cấu hình hoặc viết lại thất bại thì lượt đó không truy hồi.</strong>
+              Mỗi lượt tốn thêm một yêu cầu tới mô hình nhỏ (độ trễ tăng nhẹ).
             </p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">召回注入深度</span>
+            <span class="bbs-field-label">Độ sâu chèn nội dung truy hồi</span>
             <input
               v-model.number="apiSettings.vector.recall.injectionDepth"
               class="bbs-input bbs-num"
@@ -1343,10 +1351,10 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">召回内容注入到聊天中的深度。0 = D0,最贴近最新用户输入;数字越大越靠前。</p>
+          <p class="bbs-field-hint">Độ sâu mà nội dung truy hồi được chèn vào cuộc trò chuyện. 0 = D0, sát nhất với tin nhắn mới nhất của người dùng; số càng lớn thì càng lùi lên trước.</p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">Số ứng viên Rerank</span>
+            <span class="bbs-field-label">Số ứng viên cho Rerank</span>
             <input
               v-model.number="apiSettings.vector.recall.rerankCandidates"
               class="bbs-input bbs-num"
@@ -1355,7 +1363,7 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">Lấy N mục đầu tiên theo độ tương đồng embedding để đưa vào rerank tinh lọc (càng lớn càng chuẩn nhưng càng chậm).</p>
+          <p class="bbs-field-hint">Lấy N mục đầu theo độ tương đồng embedding để đưa vào rerank sắp xếp tinh (càng lớn càng chính xác nhưng càng chậm).</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">Ngưỡng Embedding</span>
@@ -1369,7 +1377,7 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">Ngưỡng nhận tóm tắt: nội dung có độ tương đồng embedding thấp hơn ngưỡng này sẽ không được triệu hồi (0~1).</p>
+          <p class="bbs-field-hint">Ngưỡng vào của mức tóm tắt: nội dung có độ tương đồng embedding thấp hơn giá trị này thì đến tóm tắt cũng không truy hồi (0~1).</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">Ngưỡng Rerank</span>
@@ -1383,10 +1391,10 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">Điểm rerank ≥ giá trị này sẽ gửi nguyên văn, thấp hơn ngưỡng này nhưng vượt ngưỡng embedding sẽ lùi về gửi tóm tắt (0~1).</p>
+          <p class="bbs-field-hint">Mục có điểm rerank ≥ giá trị này thì gửi nguyên toàn văn; thấp hơn nhưng vẫn qua ngưỡng embedding thì lùi xuống gửi tóm tắt (0~1).</p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">Số toàn văn triệu hồi</span>
+            <span class="bbs-field-label">Số mục gửi toàn văn</span>
             <input
               v-model.number="apiSettings.vector.recall.fullTextCount"
               class="bbs-input bbs-num"
@@ -1395,10 +1403,10 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">Lấy tối đa ngần này mục toàn văn để gửi nguyên văn (phần còn lại dù vượt ngưỡng rerank cũng lùi về tóm tắt).</p>
+          <p class="bbs-field-hint">Mức toàn văn lấy tối đa mấy mục để gửi nguyên văn (số còn lại dù qua ngưỡng rerank cũng lùi xuống gửi tóm tắt).</p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">Số mục triệu hồi cuối cùng</span>
+            <span class="bbs-field-label">Số mục truy hồi cuối cùng</span>
             <input
               v-model.number="apiSettings.vector.recall.finalRecallCount"
               class="bbs-input bbs-num"
@@ -1407,10 +1415,10 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled"
             />
           </label>
-          <p class="bbs-field-hint">Giới hạn tổng số mục triệu hồi (tổng toàn văn + tóm tắt); toàn văn không đủ thì bù bằng tóm tắt, không đầy cũng không sao.</p>
+          <p class="bbs-field-hint">Giới hạn tổng số mục truy hồi (toàn văn + tóm tắt cộng lại); thiếu toàn văn thì lấy tóm tắt bù, không bù đủ cũng không sao.</p>
 
           <label class="bbs-num-row">
-            <span class="bbs-field-label">Số tầng AI bắt đầu triệu hồi</span>
+            <span class="bbs-field-label">Số tầng AI để bắt đầu truy hồi</span>
             <input
               v-model.number="apiSettings.vector.recall.minAiFloors"
               class="bbs-input bbs-num"
@@ -1420,14 +1428,15 @@ function exportPublicApiDocument() {
             />
           </label>
           <p class="bbs-field-hint">
-            Khi số tin nhắn AI trong cuộc trò chuyện hiện tại ít hơn giá trị này sẽ không kích hoạt triệu hồi (0 = không giới hạn). Ở giai đoạn đầu cốt truyện ký ức cũ còn ít, bỏ qua sẽ giúp tiết kiệm hạn mức/độ trễ. Ngoài ra: khi toàn bộ tin nhắn vẫn đang nằm trong cửa sổ gửi nguyên văn thì cũng tự động bỏ qua (vì không có lầu cũ ngoài cửa sổ để triệu hồi); bản lưu cũ từ "Tạo hội thoại mới kèm dữ liệu" không bị giới hạn này, luôn triệu hồi.
+            Khi số tin nhắn AI của cuộc trò chuyện ít hơn giá trị này thì không kích hoạt truy hồi (0 = không giới hạn). Giai đoạn đầu cốt truyện có ít ký ức cũ, bỏ qua sẽ tiết kiệm hạn mức và độ trễ.
+            Ngoài ra: khi mọi tin nhắn vẫn còn nằm trong cửa sổ trượt và được gửi toàn văn thì cũng tự động bỏ qua (không có tầng cũ ngoài cửa sổ để truy hồi); hồ sơ cũ của 「Tạo cuộc trò chuyện mới kèm dữ liệu」 không bị giới hạn này, luôn được truy hồi.
           </p>
           </div>
         </Collapsible>
 
         <hr class="bbs-rule" />
 
-        <!-- Bảo trì chỉ mục:把当前聊天的叶子摘要补建/对账进向量库 -->
+        <!-- 索引维护:把当前聊天的叶子摘要补建/对账进向量库 -->
         <div class="bbs-vec-recall" :class="{ 'is-disabled': !apiSettings.vector.enabled }">
           <div class="bbs-vec-head">
             <span class="bbs-field-label">Bảo trì chỉ mục</span>
@@ -1436,14 +1445,15 @@ function exportPublicApiDocument() {
               class="bbs-vec-backend"
               :class="vecBackend === 'backend' ? 'is-backend' : 'is-local'"
             >
-              {{ vecBackend === 'backend' ? 'Bách Bảo Khố' : 'Giao diện (Frontend)' }}
+              {{ vecBackend === 'backend' ? 'Bách Bảo Khố' : 'Trình duyệt' }}
             </span>
           </div>
           <p class="bbs-field-hint">
-            Trong trường hợp bình thường, tóm tắt nút lá sẽ tự động lập chỉ mục khi tạo câu trả lời; nếu giữa chừng mới bật Ký ức vector, bạn có thể thủ công lập chỉ mục bổ sung cho các bản tóm tắt hiện có trong cuộc trò chuyện vào kho vector. Việc xóa trắng chỉ xóa chỉ mục của cuộc trò chuyện hiện tại, không đụng chạm đến bản chụp dữ liệu cũ kế thừa từ "Tạo hội thoại mới kèm dữ liệu".
+            Bình thường thì tóm tắt lá được lập chỉ mục tự động ngay khi sinh ra; nếu bạn bật ký ức vectơ giữa chừng, có thể bổ sung thủ công các tóm tắt sẵn có của cuộc trò chuyện này vào kho vectơ.
+            Việc xóa sạch chỉ xóa chỉ mục của riêng cuộc trò chuyện này, không đụng tới ảnh chụp hồ sơ cũ kế thừa từ 「Tạo cuộc trò chuyện mới kèm dữ liệu」.
           </p>
           <p v-if="vecBackend === 'local'" class="bbs-field-hint">
-            Chế độ cục bộ: chỉ mục lưu trong trình duyệt, chỉ triệu hồi cho cuộc trò chuyện hiện tại, không liên thông giữa các cuộc trò chuyện / không đồng bộ giữa các thiết bị. Sau khi cài đặt backend Bách Bảo Khố có thể khôi phục đầy đủ tính năng.
+            Chế độ cục bộ: chỉ mục lưu trong trình duyệt, chỉ truy hồi trong cuộc trò chuyện hiện tại, không dùng chung giữa các cuộc trò chuyện hay giữa các thiết bị. Cài backend Bách Bảo Khố thì khôi phục được đầy đủ khả năng.
           </p>
           <div class="bbs-vec-index-actions">
             <button
@@ -1452,7 +1462,7 @@ function exportPublicApiDocument() {
               :disabled="!apiSettings.vector.enabled || vecIndexing || vecClearing"
               @click="doRebuildIndex"
             >
-              {{ vecIndexing ? 'Đang tạo chỉ mục...' : 'Tái tạo chỉ mục vectơ cho trò chuyện hiện tại' }}
+              {{ vecIndexing ? 'Đang lập chỉ mục…' : 'Dựng lại chỉ mục vectơ của cuộc trò chuyện này' }}
             </button>
             <button
               class="bbs-btn bbs-btn-sm bbs-btn-danger"
@@ -1462,7 +1472,7 @@ function exportPublicApiDocument() {
               @blur="vecClearConfirm = false"
             >
               <Icon name="trash" />
-              {{ vecClearing ? 'Đang xóa trống...' : vecClearConfirm ? 'Nhấn lần nữa để xác nhận xóa' : 'Xóa trống chỉ mục trò chuyện hiện tại' }}
+              {{ vecClearing ? 'Đang xóa…' : vecClearConfirm ? 'Nhấn lần nữa để xác nhận xóa' : 'Xóa chỉ mục của cuộc trò chuyện này' }}
             </button>
           </div>
           <p v-if="vecIndexMsg" class="bbs-field-hint">{{ vecIndexMsg }}</p>
@@ -1470,20 +1480,20 @@ function exportPublicApiDocument() {
 
         <hr class="bbs-rule" />
 
-        <!-- Chi tiết triệu hồi lần trước:把上一次召回各阶段的中间结果可视化,便于调参/排障(reactive 自动刷新) -->
-        <Collapsible title="Chi tiết triệu hồi lần trước" :open="false">
+        <!-- 上次召回详情:把上一次召回各阶段的中间结果可视化,便于调参/排障(reactive 自动刷新) -->
+        <Collapsible title="Chi tiết lần truy hồi gần nhất" :open="false">
           <p v-if="!recallDebug.at" class="bbs-field-hint">
-            Chưa có nhật ký triệu hồi. Sau khi cấu hình xong kênh vector, hãy gửi một tin nhắn để kích hoạt triệu hồi, kết quả các giai đoạn viết lại / tìm kiếm / xếp hạng lại / tiêm dữ liệu sẽ hiển thị tại đây.
+            Chưa có bản ghi truy hồi nào. Sau khi cấu hình xong kênh vectơ, hãy gửi một tin nhắn để kích hoạt truy hồi, nơi này sẽ hiển thị kết quả của từng giai đoạn: viết lại / tìm kiếm / sắp xếp lại / chèn.
           </p>
           <div v-else class="bbs-dbg">
-            <!-- 状态横幅:左侧圆点按语气配色,右侧Thời gian -->
+            <!-- 状态横幅:左侧圆点按语气配色,右侧时间 -->
             <div class="bbs-dbg-banner" :class="`is-${recallStatusKind}`">
               <span class="bbs-dbg-dot" aria-hidden="true"></span>
               <span class="bbs-dbg-status-text">{{ recallDebug.status }}</span>
               <span class="bbs-dbg-time">{{ fmtRecallTime(recallDebug.at) }}</span>
             </div>
 
-            <!-- 四阶段各自可折叠,Mặc định收起;标题带计数 -->
+            <!-- 四阶段各自可折叠,默认收起;标题带计数 -->
             <Collapsible :title="`1 · Viết lại truy vấn · ${recallDebug.queries.length} Q`" :open="false">
               <p v-if="recallDebug.intent" class="bbs-dbg-intent">
                 <span class="bbs-dbg-tag">INTENT</span><span class="bbs-dbg-intent-text">{{ recallDebug.intent }}</span>
@@ -1512,7 +1522,7 @@ function exportPublicApiDocument() {
               <p v-else class="bbs-dbg-empty">Không có</p>
             </Collapsible>
 
-            <Collapsible :title="`3 · Sắp xếp Rerank · ${recallDebug.rerank.length} mục`" :open="false">
+            <Collapsible :title="`3 · Phân mức Rerank · ${recallDebug.rerank.length} mục`" :open="false">
               <ul v-if="recallDebug.rerank.length" class="bbs-dbg-cards">
                 <li v-for="(h, i) in recallDebug.rerank" :key="i" class="bbs-dbg-card" :class="{ 'is-dropped': h.tier === 'drop' }">
                   <div class="bbs-dbg-card-top">
@@ -1525,24 +1535,26 @@ function exportPublicApiDocument() {
                   <p class="bbs-dbg-prev">{{ h.preview }}</p>
                 </li>
               </ul>
-              <p v-else class="bbs-dbg-empty">Không có (chưa thực hiện rerank hoặc không có ứng viên)</p>
+              <p v-else class="bbs-dbg-empty">Không có (rerank chưa chạy hoặc không có ứng viên)</p>
             </Collapsible>
 
-            <Collapsible title="4 · Chèn cuối cùng" :open="false">
+            <Collapsible title="4 · Nội dung chèn cuối cùng" :open="false">
               <pre v-if="recallDebug.injectedText" class="bbs-dbg-pre">{{ recallDebug.injectedText }}</pre>
-              <p v-else class="bbs-dbg-empty">Lượt này chưa chèn.</p>
+              <p v-else class="bbs-dbg-empty">Lượt này không chèn gì.</p>
             </Collapsible>
           </div>
         </Collapsible>
       </Collapsible>
 
-      <!-- Tạo đối thoại mới kèm dữ liệu -->
-      <Collapsible title="Tạo đối thoại mới kèm dữ liệu" :open="false">
+      <!-- 带数据创建新对话 -->
+      <Collapsible title="Tạo cuộc trò chuyện mới kèm dữ liệu" :open="false">
         <p class="bbs-field-hint">
-          Đóng gói "cửa sổ nguyên văn gần nhất + Tóm tắt lịch sử gộp + Trạng thái hiện tại (Thời gian/Địa điểm, khung cảnh, vật phẩm, nhân vật, kế hoạch, biến số)" của cuộc trò chuyện hiện tại để tạo một cuộc trò chuyện mới mang theo sang. Cuộc trò chuyện mới sẽ phát lại từ một "nút lá hạt giống" để khôi phục trạng thái, cốt truyện cũ đi kèm dưới dạng tóm tắt; nếu đã bật Ký ức vector, cuộc trò chuyện cũ sẽ được chụp lại bản sao, cuộc trò chuyện mới có thể triệu hồi vector nội dung từ đó (tích lũy qua từng lần, các nhánh cũng tự động kế thừa).
+          Đóng gói 「cửa sổ toàn văn gần nhất + tóm tắt lịch sử đã gộp + trạng thái hiện tại (thời gian/địa điểm, bối cảnh, vật phẩm, nhân vật, kế hoạch, biến số)」 của cuộc trò chuyện hiện tại rồi tạo một cuộc trò chuyện mới mang theo.
+          Cuộc trò chuyện mới phát lại một 「lá mầm」 để khôi phục trạng thái, cốt truyện cũ đi theo dưới dạng tóm tắt; nếu đã bật ký ức vectơ thì cuộc trò chuyện cũ sẽ được chụp lại,
+          cuộc trò chuyện mới có thể truy hồi vectơ nội dung của nó (cộng dồn qua từng lần, các nhánh cũng tự kế thừa).
         </p>
         <div v-if="carryPlan" class="bbs-field-hint">
-          Sẽ mang theo: {{ carryPlan.aiCount }} tin nhắn AI / {{ carryPlan.carryCount }} tin nhắn thực tế; tóm tắt cốt truyện cũ: {{ carryPlan.recapLen > 0 ? 'Có' : 'Không có' }}.
+          Sẽ mang theo: {{ carryPlan.aiCount }} tin nhắn AI / {{ carryPlan.carryCount }} tin nhắn thực tế; tóm tắt cốt truyện cũ: {{ carryPlan.recapLen > 0 ? 'có' : 'không' }}.
         </div>
         <button
           class="bbs-btn bbs-btn-sm bbs-btn-primary"
@@ -1550,22 +1562,23 @@ function exportPublicApiDocument() {
           :disabled="carrying || !carryPlan?.hasData"
           @click="carryConfirmOpen = true"
         >
-          {{ carrying ? 'Đang tạo mới...' : 'Tạo đối thoại mới kèm dữ liệu' }}
+          {{ carrying ? 'Đang tạo…' : 'Tạo cuộc trò chuyện mới kèm dữ liệu' }}
         </button>
         <p v-if="carryMsg" class="bbs-field-hint">{{ carryMsg }}</p>
       </Collapsible>
 
-      <!-- Di chuyển từ bản cũ Horae -->
-      <Collapsible title="Di chuyển từ bản cũ Horae" :open="false">
+      <!-- 从旧版 Horae 迁移 -->
+      <Collapsible title="Di chuyển từ Horae bản cũ" :open="false">
         <p class="bbs-field-hint">
-          Di chuyển tóm tắt, vật phẩm, kế hoạch từ phiên bản Horae cũ trong cuộc trò chuyện hiện tại sang. Các cuộc trò chuyện cần di chuyển hãy bấm nút một lần, thao tác này không làm thay đổi dữ liệu gốc của Horae.
+          Chuyển tóm tắt, vật phẩm, kế hoạch của Horae bản cũ trong cuộc trò chuyện này sang đây. Mỗi cuộc trò chuyện cần chuyển thì nhấn một lần, dữ liệu gốc của Horae không bị đụng tới.
         </p>
         <div v-if="migratePlan" class="bbs-field-hint">
           <template v-if="migratePlan.hasData">
-            Phát hiện: có thể tạo tóm tắt {{ migratePlan.leafFloors }} tầng / {{ migratePlan.summaryCount }} bản tổng kết cũ / {{ migratePlan.itemCount }} vật phẩm / {{ migratePlan.planCount }} kế hoạch & huyền niệm.
-            <span v-if="migratePlan.willOverwrite">⚠️ Cuộc trò chuyện hiện tại đã có dữ liệu của tiện ích này, di chuyển sẽ ghi đè.</span>
+            Đã phát hiện: {{ migratePlan.leafFloors }} tầng tạo được tóm tắt / {{ migratePlan.summaryCount }} tổng kết cũ /
+            {{ migratePlan.itemCount }} vật phẩm / {{ migratePlan.planCount }} kế hoạch và huyền niệm.
+            <span v-if="migratePlan.willOverwrite">⚠️ Cuộc trò chuyện hiện tại đã có dữ liệu của plugin này, việc di chuyển sẽ ghi đè.</span>
           </template>
-          <template v-else>Không phát hiện dữ liệu cũ Horae trong cuộc trò chuyện hiện tại (vui lòng mở cuộc trò chuyện chứa dữ liệu cũ).</template>
+          <template v-else>Không phát hiện dữ liệu cũ của Horae trong cuộc trò chuyện này (hãy mở cuộc trò chuyện có dữ liệu cũ trước).</template>
         </div>
         <button
           class="bbs-btn bbs-btn-sm bbs-btn-primary"
@@ -1573,15 +1586,15 @@ function exportPublicApiDocument() {
           :disabled="migrating || !migratePlan?.hasData"
           @click="migrateConfirmOpen = true"
         >
-          {{ migrating ? 'Đang di chuyển...' : 'Di chuyển dữ liệu Horae của cuộc trò chuyện hiện tại' }}
+          {{ migrating ? 'Đang di chuyển…' : 'Di chuyển dữ liệu Horae của cuộc trò chuyện này' }}
         </button>
         <p v-if="migrateMsg" class="bbs-field-hint">{{ migrateMsg }}</p>
       </Collapsible>
 
       <!-- 获取数据 -->
-      <Collapsible title="获取数据" :open="false">
+      <Collapsible title="Lấy dữ liệu" :open="false">
         <p class="bbs-field-hint bbs-data-intro">
-          宏可用于提示词、变量说明和支持 ST 宏的其他位置。完整接口、命令和返回结构可导出为插件作者文档。
+          Macro dùng được trong prompt, phần mô tả biến số và mọi nơi khác có hỗ trợ macro của ST. Toàn bộ giao diện, lệnh và cấu trúc trả về có thể xuất ra thành tài liệu cho tác giả plugin.
         </p>
 
         <div class="bbs-data-macros">
@@ -1596,8 +1609,8 @@ function exportPublicApiDocument() {
             <button
               class="bbs-icon-mini bbs-data-copy"
               type="button"
-              :title="`复制 ${macro.token}`"
-              :aria-label="`复制 ${macro.token}`"
+              :title="`Sao chép ${macro.token}`"
+              :aria-label="`Sao chép ${macro.token}`"
               @click="copyDataMacro(macro.token)"
             >
               <Icon name="copy" />
@@ -1607,40 +1620,40 @@ function exportPublicApiDocument() {
 
         <div class="bbs-data-export">
           <div class="bbs-data-export-text">
-            <span class="bbs-field-label">公共接口文档</span>
-            <p class="bbs-data-desc">下载 PUBLIC_API.md,包含 JavaScript API、斜杠命令、宏、返回结构与使用示例。</p>
+            <span class="bbs-field-label">Tài liệu giao diện công khai</span>
+            <p class="bbs-data-desc">Tải PUBLIC_API.md, gồm JavaScript API, lệnh gạch chéo, macro, cấu trúc trả về và ví dụ sử dụng.</p>
           </div>
           <button class="bbs-btn bbs-btn-primary" type="button" @click="exportPublicApiDocument">
             <Icon name="download" />
-            导出文档
+            Xuất tài liệu
           </button>
         </div>
       </Collapsible>
     </div>
 
-    <!-- Tạo đối thoại mới kèm dữ liệu / Horae 迁移 的确认弹窗 -->
+    <!-- 带数据创建新对话 / Horae 迁移 的确认弹窗 -->
     <ConfirmDialog
       v-model:open="carryConfirmOpen"
-      title="Tạo đối thoại mới kèm dữ liệu"
-      confirm-text="Tạo mới và chuyển sang"
+      title="Tạo cuộc trò chuyện mới kèm dữ liệu"
+      confirm-text="Tạo và chuyển sang"
       @confirm="runCarryover"
     >
-      Sẽ tạo một cuộc trò chuyện mới kèm dữ liệu dựa trên cuộc trò chuyện hiện tại và chuyển sang đó. Bạn có muốn tiếp tục không?
+      Sẽ tạo một cuộc trò chuyện mới kèm dữ liệu dựa trên cuộc trò chuyện hiện tại rồi chuyển sang đó. Tiếp tục?
     </ConfirmDialog>
     <ConfirmDialog
       v-model:open="migrateConfirmOpen"
-      title="Di chuyển từ bản cũ Horae"
+      title="Di chuyển từ Horae bản cũ"
       confirm-text="Bắt đầu di chuyển"
       @confirm="runMigrate"
     >
       {{ migrateConfirmText }}
     </ConfirmDialog>
 
-    <!-- ===== Kênh编辑弹窗 ===== -->
+    <!-- ===== 渠道编辑弹窗 ===== -->
     <ModalMask :open="!!editingChannel" @close="closeChannel">
-      <div v-if="editingChannel" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa kênh">
+      <div v-if="editingChannel" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa kênh">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa kênh</span>
+          <span class="bbs-modal-title">Sửa kênh</span>
           <button class="bbs-icon-mini" type="button" title="Đóng" @click="closeChannel"><Icon name="close" /></button>
         </header>
 
@@ -1650,7 +1663,7 @@ function exportPublicApiDocument() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Địa chỉ API</span>
-          <input v-model="editingChannel.url" class="bbs-input" placeholder="Ví dụ: https://api.openai.com/v1" />
+          <input v-model="editingChannel.url" class="bbs-input" placeholder="Ví dụ https://api.openai.com/v1" />
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Khóa API</span>
@@ -1675,17 +1688,17 @@ function exportPublicApiDocument() {
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Mô hình</span>
           <div class="bbs-model-row">
-            <!-- 可搜索 combobox:已拉取到Mô hình列表时,聚焦弹出过滤菜单;没列表时就是普通输入框 -->
+            <!-- 可搜索 combobox:已拉取到模型列表时,聚焦弹出过滤菜单;没列表时就是普通输入框 -->
             <div class="bbs-combo">
               <input
                 v-model="editingChannel.model"
                 class="bbs-input"
-                :placeholder="modelList.length ? 'Tìm hoặc nhập tên mô hình...' : 'Tên mô hình, ví dụ gpt-4o-mini'"
+                :placeholder="modelList.length ? 'Tìm hoặc nhập tên mô hình…' : 'Tên mô hình, ví dụ gpt-4o-mini'"
                 @focus="openModelMenu"
                 @input="modelQuery = editingChannel.model; modelMenuOpen = true"
                 @blur="closeModelMenuSoon"
               />
-              <!-- 自绘下拉三角(纯装饰,pointer-events:none → 点击穿透到输入框照常聚焦展开);仅在Có可选Mô hình时显示 -->
+              <!-- 自绘下拉三角(纯装饰,pointer-events:none → 点击穿透到输入框照常聚焦展开);仅在有可选模型时显示 -->
               <span v-if="modelList.length" class="bbs-combo-caret" :class="{ 'is-open': modelMenuOpen }" aria-hidden="true" />
               <ul v-if="modelMenuOpen && modelList.length" class="bbs-combo-menu">
                 <li v-if="!filteredModels.length" class="bbs-combo-empty">Không có mô hình khớp</li>
@@ -1703,7 +1716,7 @@ function exportPublicApiDocument() {
             <button
               class="bbs-icon-mini"
               type="button"
-              :title="loadingModels[editingChannel.id] ? 'Đang tải...' : 'Tải danh sách mô hình'"
+              :title="loadingModels[editingChannel.id] ? 'Đang tải…' : 'Tải danh sách mô hình'"
               :disabled="loadingModels[editingChannel.id]"
               @click="pullModels(editingChannel)"
             >
@@ -1713,7 +1726,7 @@ function exportPublicApiDocument() {
         </label>
         <div class="bbs-channel-row">
           <label class="bbs-mini-field">
-            <span>Nhiệt độ (Temperature)</span>
+            <span>Nhiệt độ</span>
             <input v-model.number="editingChannel.temperature" class="bbs-input" type="number" step="0.1" min="0" max="2" />
           </label>
           <label class="bbs-mini-field">
@@ -1721,34 +1734,34 @@ function exportPublicApiDocument() {
             <input v-model.number="editingChannel.maxTokens" class="bbs-input" type="number" step="256" min="256" />
           </label>
           <label class="bbs-mini-field">
-            <span>超时(秒)</span>
+            <span>Thời gian chờ (giây)</span>
             <input v-model.number="editingChannel.timeoutSec" class="bbs-input" type="number" step="10" min="1" />
           </label>
         </div>
         <label class="bbs-switch-row">
-          <span class="bbs-modal-label">Truyền dữ liệu luồng (stream)</span>
+          <span class="bbs-modal-label">Truyền theo luồng</span>
           <input v-model="editingChannel.stream" type="checkbox" class="bbs-checkbox" />
         </label>
         <label class="bbs-switch-row">
-          <span class="bbs-modal-label">Gửi tiền điền (prefill)</span>
+          <span class="bbs-modal-label">Gửi prefill</span>
           <input v-model="editingChannel.prefill" type="checkbox" class="bbs-checkbox" />
         </label>
-        <span class="bbs-field-hint">Mặc định bật. Nếu thông báo lỗi API phụ xuất hiện chữ prefill, chỉ cần tắt đi.</span>
+        <span class="bbs-field-hint">Mặc định bật. Nếu thông báo lỗi của API phụ có chữ prefill thì chỉ cần tắt đi.</span>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Loại trừ tham số</span>
+          <span class="bbs-modal-label">Tham số loại trừ</span>
           <input
             v-model="excludeParamsText"
             class="bbs-input"
             type="text"
-            placeholder="Phân cách bằng dấu phẩy, ví dụ temperature, max_tokens"
+            placeholder="Cách nhau bằng dấu phẩy, ví dụ temperature, max_tokens"
           />
-          <span class="bbs-field-hint">Các tham số này sẽ bị xóa khỏi body trước khi gửi yêu cầu, nhằm tránh lỗi với các endpoint tương thích không nhận tham số đó. Phân cách bằng dấu phẩy, để trống là không loại trừ.</span>
+          <span class="bbs-field-hint">Các tham số này sẽ bị xóa khỏi thân yêu cầu trước khi gửi, dùng để tránh lỗi ở những endpoint tương thích không chấp nhận tham số đó. Cách nhau bằng dấu phẩy, để trống thì không loại trừ gì.</span>
         </label>
         <p v-if="testing[editingChannel.id]" class="bbs-channel-test">{{ testing[editingChannel.id] }}</p>
 
         <footer class="bbs-modal-foot">
-          <!-- Xóa靠左、与右侧主操作拉开,破坏性动作不与「Hoàn tất」相邻,降低误触。
-               Xóa:始终显示文字;Kiểm tra:PC 显「Kiểm tra kênh」,移动端只显「Kiểm tra」(短版,省版面) -->
+          <!-- 删除靠左、与右侧主操作拉开,破坏性动作不与「完成」相邻,降低误触。
+               删除:始终显示文字;测试:PC 显「测试渠道」,移动端只显「测试」(短版,省版面) -->
           <button class="bbs-btn bbs-btn-danger" type="button" @click="askRemoveChannel">
             <Icon name="trash" /> Xóa
           </button>
@@ -1756,11 +1769,11 @@ function exportPublicApiDocument() {
           <button class="bbs-btn" type="button" title="Kiểm tra kênh" @click="doTest(editingChannel)">
             <Icon name="plug" /> <span class="bbs-btn-label-full">Kiểm tra kênh</span><span class="bbs-btn-label-short">Kiểm tra</span>
           </button>
-          <button class="bbs-btn bbs-btn-primary" type="button" @click="confirmChannel">Hoàn tất</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="confirmChannel">Xong</button>
         </footer>
 
-        <!-- Xóa kênh二次确认:叠在Kênh弹窗之上。置于 v-if="editingChannel" 块内,
-             Kênh为 null 时整体不渲染——既合语义,也让 editingChannel.name Loại收窄。
+        <!-- 删除渠道二次确认:叠在渠道弹窗之上。置于 v-if="editingChannel" 块内,
+             渠道为 null 时整体不渲染——既合语义,也让 editingChannel.name 类型收窄。
              ConfirmDialog 自身 teleport + top-layer,放这儿不影响其渲染层级。 -->
         <ConfirmDialog
           v-model:open="confirmDeleteOpen"
@@ -1771,16 +1784,16 @@ function exportPublicApiDocument() {
           top-layer
           @confirm="confirmRemoveChannel"
         >
-          Bạn có chắc chắn muốn xóa kênh "{{ editingChannel.name || 'Kênh chưa đặt tên' }}" không? Thao tác này không thể hoàn tác, các nhiệm vụ đã chỉ định cho kênh này sẽ bị xóa bỏ.
+          Xác nhận xóa kênh 「{{ editingChannel.name || 'Kênh chưa đặt tên' }}」? Thao tác này không hoàn tác được, các tác vụ đang chỉ định kênh này sẽ bị bỏ trống.
         </ConfirmDialog>
       </div>
     </ModalMask>
 
     <!-- ===== 提示词编辑弹窗 ===== -->
     <ModalMask :open="!!editingPrompt" @close="closePrompt">
-      <div v-if="editingPrompt" class="bbs-modal bbs-modal-wide" role="dialog" aria-modal="true" :aria-label="`Chỉnh sửa ${editingPrompt.label}`">
+      <div v-if="editingPrompt" class="bbs-modal bbs-modal-wide" role="dialog" aria-modal="true" :aria-label="`Sửa ${editingPrompt.label}`">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa {{ editingPrompt.label }}</span>
+          <span class="bbs-modal-title">Sửa {{ editingPrompt.label }}</span>
           <button class="bbs-icon-mini" type="button" title="Đóng" @click="closePrompt"><Icon name="close" /></button>
         </header>
 
@@ -1814,15 +1827,15 @@ function exportPublicApiDocument() {
             <Icon name="refresh" /> Khôi phục mặc định
           </button>
           <span class="bbs-modal-foot-spacer"></span>
-          <button class="bbs-btn" type="button" @click="closePrompt">Hủy bỏ</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" @click="savePrompt">Hoàn tất</button>
+          <button class="bbs-btn" type="button" @click="closePrompt">Hủy</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="savePrompt">Xong</button>
         </footer>
       </div>
     </ModalMask>
 
-    <!-- ===== Loại trừ nhân vật弹窗:搜索 + 勾选列表 ===== -->
+    <!-- ===== 排除角色弹窗:搜索 + 勾选列表 ===== -->
     <ModalMask :open="excludeOpen" @close="closeExclude">
-      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa danh sách loại trừ">
+      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa danh sách loại trừ">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">Loại trừ nhân vật</span>
           <button class="bbs-icon-mini" type="button" title="Đóng" @click="closeExclude"><Icon name="close" /></button>
@@ -1832,7 +1845,7 @@ function exportPublicApiDocument() {
           v-model="excludeSearch"
           class="bbs-input"
           type="search"
-          placeholder="Tìm tên nhân vật..."
+          placeholder="Tìm tên nhân vật…"
           spellcheck="false"
         />
 
@@ -1846,23 +1859,23 @@ function exportPublicApiDocument() {
             />
             <span class="bbs-exclude-row-name">{{ name }}</span>
           </label>
-          <p v-if="!charNames.length" class="bbs-field-hint">Không đọc được danh sách nhân vật. Vui lòng tải thẻ nhân vật trong ST trước.</p>
-          <p v-else-if="!filteredCharNames.length" class="bbs-field-hint">Không có nhân vật nào khớp với 「{{ excludeSearch }}」.</p>
+          <p v-if="!charNames.length" class="bbs-field-hint">Chưa đọc được danh sách nhân vật. Hãy nạp thẻ nhân vật trong ST trước.</p>
+          <p v-else-if="!filteredCharNames.length" class="bbs-field-hint">Không có nhân vật nào khớp 「{{ excludeSearch }}」.</p>
         </div>
 
         <footer class="bbs-modal-foot">
-          <span class="bbs-exclude-count">Tổng {{ charNames.length }} nhân vật · Đã loại trừ {{ apiSettings.excludedChars.length }}</span>
+          <span class="bbs-exclude-count">Tổng {{ charNames.length }} nhân vật · đã loại trừ {{ apiSettings.excludedChars.length }}</span>
           <span class="bbs-modal-foot-spacer"></span>
-          <button class="bbs-btn bbs-btn-primary" type="button" @click="closeExclude">Hoàn tất</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="closeExclude">Xong</button>
         </footer>
       </div>
     </ModalMask>
 
-    <!-- ===== 排除世界书弹窗:搜索 + 勾选列表(复刻Loại trừ nhân vật) ===== -->
+    <!-- ===== 排除世界书弹窗:搜索 + 勾选列表(复刻排除角色) ===== -->
     <ModalMask :open="excludeWorldOpen" @close="closeExcludeWorld">
-      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa danh sách loại trừ thế giới thư">
+      <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa danh sách World Info loại trừ">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Loại trừ nguyên bộ thế giới thư</span>
+          <span class="bbs-modal-title">Loại trừ cả quyển World Info</span>
           <button class="bbs-icon-mini" type="button" title="Đóng" @click="closeExcludeWorld"><Icon name="close" /></button>
         </header>
 
@@ -1870,7 +1883,7 @@ function exportPublicApiDocument() {
           v-model="excludeWorldSearch"
           class="bbs-input"
           type="search"
-          placeholder="Tìm tên thế giới thư..."
+          placeholder="Tìm tên World Info…"
           spellcheck="false"
         />
 
@@ -1884,14 +1897,14 @@ function exportPublicApiDocument() {
             />
             <span class="bbs-exclude-row-name">{{ name }}</span>
           </label>
-          <p v-if="!worldNames.length" class="bbs-field-hint">Không đọc được thế giới thư. Vui lòng tải / gắn thế giới thư trong ST trước.</p>
-          <p v-else-if="!filteredWorldNames.length" class="bbs-field-hint">Không có thế giới thư nào khớp với 「{{ excludeWorldSearch }}」.</p>
+          <p v-if="!worldNames.length" class="bbs-field-hint">Chưa đọc được World Info nào. Hãy nạp / gắn World Info trong ST trước.</p>
+          <p v-else-if="!filteredWorldNames.length" class="bbs-field-hint">Không có World Info nào khớp 「{{ excludeWorldSearch }}」.</p>
         </div>
 
         <footer class="bbs-modal-foot">
-          <span class="bbs-exclude-count">Tổng {{ worldNames.length }} bộ · Đã loại trừ {{ apiSettings.excludedWorldNames.length }}</span>
+          <span class="bbs-exclude-count">Tổng {{ worldNames.length }} quyển · đã loại trừ {{ apiSettings.excludedWorldNames.length }}</span>
           <span class="bbs-modal-foot-spacer"></span>
-          <button class="bbs-btn bbs-btn-primary" type="button" @click="closeExcludeWorld">Hoàn tất</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="closeExcludeWorld">Xong</button>
         </footer>
       </div>
     </ModalMask>
@@ -1900,12 +1913,13 @@ function exportPublicApiDocument() {
     <ConfirmDialog
       v-model:open="updateConfirmOpen"
       title="Phát hiện phiên bản mới"
-      confirm-text="Cập nhật và làm mới"
-      busy-text="Đang cập nhật..."
+      confirm-text="Cập nhật và tải lại"
+      busy-text="Đang cập nhật…"
       :busy="updateState.updating"
       @confirm="confirmUpdate"
     >
-      Phiên bản hiện tại v{{ updateState.current || '—' }}, phiên bản mới nhất v{{ updateState.latest }}.<br />Cập nhật ngay bây giờ? Sau khi hoàn tất sẽ tự động làm mới trang để có hiệu lực.
+      Phiên bản hiện tại v{{ updateState.current || '—' }}, phiên bản mới nhất v{{ updateState.latest }}.<br />
+      Cập nhật ngay chứ? Sau khi cập nhật xong, trang sẽ tự tải lại để có hiệu lực.
     </ConfirmDialog>
   </section>
 </template>
@@ -1976,7 +1990,7 @@ function exportPublicApiDocument() {
   font-weight: 600;
   color: var(--bbs-ink);
 }
-/* 字段右上角的数Giá trị(如透明度百分比) */
+/* 字段右上角的数值(如透明度百分比) */
 .bbs-field-value {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
@@ -2141,7 +2155,7 @@ function exportPublicApiDocument() {
   background-position: right 8px center;
   background-size: 14px;
 }
-/* —— Mô hình可搜索 combobox —— */
+/* —— 模型可搜索 combobox —— */
 .bbs-combo {
   position: relative;
   flex: 1;
@@ -2207,7 +2221,7 @@ function exportPublicApiDocument() {
   color: var(--bbs-ink-muted);
 }
 
-/* 小一号按钮:用于「ThêmKênh」等次级操作 */
+/* 小一号按钮:用于「添加渠道」等次级操作 */
 .bbs-btn-sm {
   padding: 6px 11px;
   font-size: 12px;
@@ -2256,12 +2270,12 @@ function exportPublicApiDocument() {
   flex-wrap: wrap;
 }
 
-/* Kiểm tra按钮文字:Mặc định(PC)显完整版,短版藏起;窄屏在媒体查询里互换 */
+/* 测试按钮文字:默认(PC)显完整版,短版藏起;窄屏在媒体查询里互换 */
 .bbs-btn-label-short {
   display: none;
 }
 
-/* Kênh:顶部操作条(标签 + Thêm按钮) */
+/* 渠道:顶部操作条(标签 + 添加按钮) */
 .bbs-channel-bar {
   display: flex;
   align-items: center;
@@ -2270,7 +2284,7 @@ function exportPublicApiDocument() {
   margin-bottom: 12px;
 }
 
-/* Kênh:紧凑只读列表,每Kênh一行,点行进弹窗编辑 */
+/* 渠道:紧凑只读列表,每渠道一行,点行进弹窗编辑 */
 .bbs-channel-list {
   list-style: none;
   margin: 0;
@@ -2284,7 +2298,7 @@ function exportPublicApiDocument() {
   align-items: stretch;
   gap: 8px;
 }
-/* 行主体:整块可点,左Tên右Mô hình */
+/* 行主体:整块可点,左名字右模型 */
 .bbs-channel-open {
   flex: 1;
   min-width: 0;
@@ -2306,7 +2320,7 @@ function exportPublicApiDocument() {
   border-color: var(--bbs-accent);
   background: var(--bbs-surface);
 }
-/* Tên kênh:完整显示,允许换行,占据剩余空间 */
+/* 渠道名:完整显示,允许换行,占据剩余空间 */
 .bbs-channel-item-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -2314,7 +2328,7 @@ function exportPublicApiDocument() {
   font-weight: 600;
   word-break: break-word;
 }
-/* Mô hình名:次要信息,过长则截断,不挤占Tên */
+/* 模型名:次要信息,过长则截断,不挤占名字 */
 .bbs-channel-item-model {
   flex: 0 1 auto;
   min-width: 0;
@@ -2325,7 +2339,7 @@ function exportPublicApiDocument() {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 弹窗底部:spacer 把XóaKhóa推到最左,与右侧操作分隔 */
+/* 弹窗底部:spacer 把删除键推到最左,与右侧操作分隔 */
 .bbs-modal-foot-spacer {
   flex: 1 1 auto;
 }
@@ -2390,7 +2404,7 @@ function exportPublicApiDocument() {
   word-break: break-all;
 }
 
-/* Cài đặt tóm tắt控件 */
+/* 摘要设置控件 */
 .bbs-switch-row,
 .bbs-num-row {
   display: flex;
@@ -2399,7 +2413,7 @@ function exportPublicApiDocument() {
   gap: 12px;
   padding: 8px 0;
 }
-/* 「Bật ký ức vectơ」是折叠区里独一行开关,不再额外加上 padding,贴合标题节奏 */
+/* 「启用向量记忆」是折叠区里独一行开关,不再额外加上 padding,贴合标题节奏 */
 .bbs-vec-enable {
   padding-top: 0;
 }
@@ -2419,7 +2433,7 @@ function exportPublicApiDocument() {
   max-width: 110px;
   text-align: right;
 }
-/* 向量端点的超时/重试:两个短输入并排,label 在上、窄框在下,与上方Mô hình行留出呼吸间距 */
+/* 向量端点的超时/重试:两个短输入并排,label 在上、窄框在下,与上方模型行留出呼吸间距 */
 .bbs-vec-io {
   display: grid;
   /* 列宽贴合内容(而非 1fr 等分撑满),三个框紧凑靠左;auto-fit 保证空间不够时自动折行。
@@ -2441,7 +2455,7 @@ function exportPublicApiDocument() {
 .bbs-vec-io + .bbs-switch-row {
   margin-top: 6px;
 }
-/* 短选项下拉(如Khung số chữ):贴合文字的窄宽,和右侧数字框对齐,不再撑满半行 */
+/* 短选项下拉(如字数档位):贴合文字的窄宽,和右侧数字框对齐,不再撑满半行 */
 .bbs-select-narrow {
   width: auto;
   min-width: 65px;
@@ -2524,8 +2538,8 @@ function exportPublicApiDocument() {
   transform: translateX(20px);
 }
 
-/* —— Ký ức vectơ:每个Mô hìnhNhân vật一组卡片(Kênh + Mô hình名两列) —— */
-/* 向量端点卡片(Embedding/Rerank/Query 各一块,扁平填地址/密钥/Mô hình) */
+/* —— 向量记忆:每个模型角色一组卡片(渠道 + 模型名两列) —— */
+/* 向量端点卡片(Embedding/Rerank/Query 各一块,扁平填地址/密钥/模型) */
 .bbs-vec-ep {
   margin-top: 12px;
   padding: 12px 14px;
@@ -2537,7 +2551,7 @@ function exportPublicApiDocument() {
 .bbs-vec-ep.is-disabled {
   opacity: 0.5;
 }
-/* Tham số triệu hồi/Bảo trì chỉ mục整组在ĐóngKý ức vectơ时一并置灰 */
+/* 召回参数/索引维护整组在关闭向量记忆时一并置灰 */
 .bbs-vec-recall.is-disabled {
   opacity: 0.5;
 }
@@ -2566,7 +2580,7 @@ function exportPublicApiDocument() {
   border-radius: var(--bbs-radius-sm);
 }
 /* 折叠头不自带下间距,改由 body 的 padding-top 统一供给,
-   这样三块标题到首行内容的距离一致(不受CóKhông có提示行影响),收起时随 grid 一并归零。 */
+   这样三块标题到首行内容的距离一致(不受有无提示行影响),收起时随 grid 一并归零。 */
 .bbs-vec-toggle.bbs-vec-head {
   margin-bottom: 0;
 }
@@ -2581,7 +2595,7 @@ function exportPublicApiDocument() {
 .bbs-vec-ep.is-collapsed .bbs-vec-chevron {
   transform: rotate(-90deg);
 }
-/* 展开动画:照搬 Collapsible 的 grid 0fr<->1fr,内容自适应高度,Không có需测量。 */
+/* 展开动画:照搬 Collapsible 的 grid 0fr<->1fr,内容自适应高度,无需测量。 */
 .bbs-vec-ep-outer {
   display: grid;
   grid-template-rows: 1fr;
@@ -2590,8 +2604,8 @@ function exportPublicApiDocument() {
 .bbs-vec-ep.is-collapsed .bbs-vec-ep-outer {
   grid-template-rows: 0fr;
 }
-/* 展开态放开 overflow,否则会裁掉里面Mô hình combobox 绝对定位的下拉菜单(拉取Mô hình后「点不开」);
-   折叠动画期间仍需 hidden 来平滑揭示——用离散过渡延迟到动画Kết thúc(0.28s)才切 visible,收起时立即变回 hidden。
+/* 展开态放开 overflow,否则会裁掉里面模型 combobox 绝对定位的下拉菜单(拉取模型后「点不开」);
+   折叠动画期间仍需 hidden 来平滑揭示——用离散过渡延迟到动画结束(0.28s)才切 visible,收起时立即变回 hidden。
    allow-discrete 不支持的旧浏览器降级为立即切换:展开瞬间内容略溢出(小瑕疵),但下拉可用,不再点不开。 */
 .bbs-vec-ep-inner {
   min-height: 0;
@@ -2603,7 +2617,7 @@ function exportPublicApiDocument() {
   overflow: hidden;
   transition-delay: 0s;
 }
-/* 向量后端Loại标签:与摘要列表的「总结」标签同款(实心填充、白字),后端=强调色,本地降级=警告色 */
+/* 向量后端类型标签:与摘要列表的「总结」标签同款(实心填充、白字),后端=强调色,本地降级=警告色 */
 .bbs-vec-backend {
   box-sizing: border-box;
   height: 22px;
@@ -2627,14 +2641,14 @@ function exportPublicApiDocument() {
   border: 1px solid var(--bbs-warning);
 }
 
-/* —— Chi tiết triệu hồi lần trước(调试面板):状态横幅 + 步骤分区 + 分数条卡片 —— */
+/* —— 上次召回详情(调试面板):状态横幅 + 步骤分区 + 分数条卡片 —— */
 .bbs-dbg {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-/* 状态横幅:左色点 + 文案 + Thời gian */
+/* 状态横幅:左色点 + 文案 + 时间 */
 .bbs-dbg-banner {
   display: flex;
   align-items: center;
@@ -2693,7 +2707,7 @@ function exportPublicApiDocument() {
   color: var(--bbs-ink-muted);
 }
 
-/* Bảo trì chỉ mục:重建/清空按钮并排,窄屏自动换行 */
+/* 索引维护:重建/清空按钮并排,窄屏自动换行 */
 .bbs-vec-index-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2835,7 +2849,7 @@ function exportPublicApiDocument() {
   color: var(--bbs-ink);
   font-variant-numeric: tabular-nums;
 }
-/* 分数条:细轨 + 填充;Mặc định强调色,rerank 各档分色 */
+/* 分数条:细轨 + 填充;默认强调色,rerank 各档分色 */
 .bbs-dbg-bar {
   height: 4px;
   border-radius: var(--bbs-radius-pill);
@@ -2903,7 +2917,7 @@ function exportPublicApiDocument() {
   color: var(--bbs-ink);
 }
 
-/* —— Lời nhắc tùy chỉnh列表 —— */
+/* —— 自定义提示词列表 —— */
 .bbs-prompt-list {
   list-style: none;
   margin: 0;
@@ -2912,7 +2926,7 @@ function exportPublicApiDocument() {
   flex-direction: column;
   gap: 8px;
 }
-/* 整行可点进弹窗编辑;布局沿用Kênh列表的观感(描边、hover 显强调色) */
+/* 整行可点进弹窗编辑;布局沿用渠道列表的观感(描边、hover 显强调色) */
 .bbs-prompt-open {
   width: 100%;
   display: flex;
@@ -2938,7 +2952,7 @@ function exportPublicApiDocument() {
   font-size: 13px;
   font-weight: 600;
 }
-/* 状态药丸:Mặc định muted,Đã tùy chỉnh转金强调 */
+/* 状态药丸:默认 muted,已自定义转金强调 */
 .bbs-prompt-state {
   flex: 0 0 auto;
   font-size: 11px;
@@ -3007,7 +3021,7 @@ function exportPublicApiDocument() {
   tab-size: 2;
 }
 
-/* —— Nhãn làm sạch tùy chỉnh:输入框 + Thêm按钮一行 —— */
+/* —— 自定义清洗标签:输入框 + 添加按钮一行 —— */
 .bbs-striptag-bar {
   display: flex;
   gap: 8px;
@@ -3022,7 +3036,7 @@ function exportPublicApiDocument() {
   flex: none;
 }
 
-/* —— Loại trừ nhân vật:已排除Tên以药丸形式平铺,点 × 移出 —— */
+/* —— 排除角色:已排除名字以药丸形式平铺,点 × 移出 —— */
 .bbs-exclude-chips {
   list-style: none;
   margin: 10px 0 0;
@@ -3065,7 +3079,7 @@ function exportPublicApiDocument() {
   background: oklch(0 0 0 / 0.08);
 }
 
-/* 弹窗内Nhân vật勾选列表:固定高度内滚动,长名单不撑爆弹窗 */
+/* 弹窗内角色勾选列表:固定高度内滚动,长名单不撑爆弹窗 */
 .bbs-exclude-list {
   max-height: 46vh;
   overflow-y: auto;
@@ -3114,7 +3128,7 @@ function exportPublicApiDocument() {
   .bbs-seg {
     font-size: 12px;
   }
-  /* Kênh弹窗底部:Kiểm tra按钮窄屏只显短版「Kiểm tra」,PC 显完整「Kiểm tra kênh」 */
+  /* 渠道弹窗底部:测试按钮窄屏只显短版「测试」,PC 显完整「测试渠道」 */
   .bbs-btn-label-full {
     display: none;
   }

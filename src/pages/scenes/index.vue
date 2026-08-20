@@ -12,13 +12,13 @@ import { toast } from '@/st/toast';
 import type { MemItem, MemScene } from '@/memory/types';
 import { computed, nextTick, ref, watch } from 'vue';
 
-// 场景是从叶子摘要重放出的派生数据,手动操作写入「最新一条Có效叶子」;Không cóCó效叶子时Không có处挂载。
+// 场景是从叶子摘要重放出的派生数据,手动操作写入「最新一条有效叶子」;无有效叶子时无处挂载。
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
 
 // 触屏判定:跳过弹窗自动聚焦(移动端自动聚焦会弹输入法挡界面),与摘要页一致。
 const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches;
 
-/* —— 折叠Trạng thái:纯本机 UI 态,按聊天分桶存 localStorage(切走再回保持) —— */
+/* —— 折叠状态:纯本机 UI 态,按聊天分桶存 localStorage(切走再回保持) —— */
 const COLLAPSE_KEY = 'bbs.scenes.collapsed.v1';
 function chatKey(): string {
   return getContext()?.getCurrentChatId?.() || '_';
@@ -31,7 +31,7 @@ function loadCollapsed(): Set<string> {
     return new Set();
   }
 }
-// 折叠的节点 id 集合(响应式);Mặc định全展开
+// 折叠的节点 id 集合(响应式);默认全展开
 const collapsed = ref<Set<string>>(loadCollapsed());
 function persistCollapsed() {
   try {
@@ -54,13 +54,13 @@ function toggleCollapse(id: string) {
 interface SceneRow {
   node: MemScene;
   depth: number;
-  /** 该行是否在「当前所在」的祖先脉络上(根→Địa điểm hiện tại) */
+  /** 该行是否在「当前所在」的祖先脉络上(根→当前地点) */
   onCurrentPath: boolean;
-  /** 是否就是当前Nơi ở hiện tại本身 */
+  /** 是否就是当前所在地点本身 */
   isCurrent: boolean;
   /** 同级里是否最后一个(画引导线收尾用) */
   lastChild: boolean;
-  /** 是否Có子节点(决定是否显示折叠箭头) */
+  /** 是否有子节点(决定是否显示折叠箭头) */
   hasChildren: boolean;
   /** 当前是否处于折叠态(子树已收起) */
   isCollapsed: boolean;
@@ -86,8 +86,8 @@ const currentChain = computed(() => {
   return ids;
 });
 
-// Nơi ở hiện tại变化时,自动展开新脉络一次(避免「我在哪」被折叠藏起);但只在 currentId 真的
-// 变了时触发,之后用户仍能手动折叠该脉络——这正是和旧「强制展开」的关Khóa区别。
+// 所在地点变化时,自动展开新脉络一次(避免「我在哪」被折叠藏起);但只在 currentId 真的
+// 变了时触发,之后用户仍能手动折叠该脉络——这正是和旧「强制展开」的关键区别。
 watch(
   () => currentId.value,
   () => {
@@ -158,21 +158,21 @@ function itemsAt(node: MemScene) {
   return sceneItems.value.get(node.id) ?? [];
 }
 
-// 折叠时展示的后代Địa điểm数(整段子树,id 前缀匹配)
+// 折叠时展示的后代地点数(整段子树,id 前缀匹配)
 function childCount(node: MemScene): string {
   const prefix = `${node.id}/`;
   const n = memory.scenes.filter(s => s.id.startsWith(prefix)).length;
   return n ? `+${n}` : '';
 }
 
-/** 上级Địa điểm下拉选项:全部节点按完整Đường dẫn排序(父先于子),depth 决定缩进前缀。不受折叠影响。 */
+/** 上级地点下拉选项:全部节点按完整路径排序(父先于子),depth 决定缩进前缀。不受折叠影响。 */
 const sceneOptions = computed(() =>
   [...memory.scenes]
     .sort((a, b) => a.path.join('/').localeCompare(b.path.join('/')))
     .map(s => ({ id: s.id, name: s.name, depth: s.path.length - 1 })),
 );
 
-/* —— 新增Địa điểm(弹窗):选上级(已CóĐường dẫn / 顶级)+ 填新名 + Mô tả —— */
+/* —— 新增地点(弹窗):选上级(已有路径 / 顶级)+ 填新名 + 描述 —— */
 const composerOpen = ref(false);
 const newParentId = ref(''); // 选中的上级 id;'' = 顶级
 const newName = ref('');
@@ -181,7 +181,7 @@ const nameInput = ref<HTMLInputElement | null>(null);
 
 function openComposer() {
   if (!hasLeaf.value) return;
-  newParentId.value = currentId.value || ''; // Mặc định挂在当前Nơi ở hiện tại下,顺手
+  newParentId.value = currentId.value || ''; // 默认挂在当前所在地点下,顺手
   newName.value = '';
   newDesc.value = '';
   composerOpen.value = true;
@@ -192,25 +192,25 @@ function closeComposer() {
 }
 function addScene() {
   const name = newName.value.trim();
-  // Mô tả必填:写不出Mô tả的Địa điểm不记(与 AI 同规则)
+  // 描述必填:写不出描述的地点不记(与 AI 同规则)
   if (!name || !newDesc.value.trim()) return;
   const parent = memory.scenes.find(s => s.id === newParentId.value);
   const path = parent ? [...parent.path, name] : [name];
   if (memory.scenes.some(s => s.id === sceneId(path))) {
-    toast(`Địa điểm 「${path.join(' › ')}」 đã tồn tại, vui lòng chỉnh sửa trực tiếp địa điểm gốc.`, 'warning');
+    toast(`Địa điểm 「${path.join(' › ')}」 đã tồn tại, hãy sửa trực tiếp địa điểm gốc.`, 'warning');
     return;
   }
   if (!upsertScene(path, newDesc.value)) {
-    toast('Không thể lưu địa điểm, vui lòng xác nhận cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
+    toast('Không lưu được địa điểm, hãy chắc chắn cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
     return;
   }
   composerOpen.value = false;
 }
 
-/* —— Chỉnh sửa弹窗:改本级名 + 上级(下拉选)+ Mô tả —— */
+/* —— 编辑弹窗:改本级名 + 上级(下拉选)+ 描述 —— */
 interface SceneEditing {
   id: string; // 原始节点 id
-  path: string[]; // 原始完整Đường dẫn
+  path: string[]; // 原始完整路径
   name: string;
   parentId: string; // 选中的上级 id;'' = 顶级
   desc: string;
@@ -230,7 +230,7 @@ function cancelEdit() {
   editing.value = null;
 }
 
-/** Chỉnh sửa态下的Tùy chọn上级:排除节点自身及其后代(否则会把节点变成自己的祖先,成环)。 */
+/** 编辑态下的可选上级:排除节点自身及其后代(否则会把节点变成自己的祖先,成环)。 */
 const editParentOptions = computed(() => {
   const e = editing.value;
   if (!e) return sceneOptions.value;
@@ -241,7 +241,7 @@ const editParentOptions = computed(() => {
 function saveEdit() {
   const e = editing.value;
   const name = e?.name.trim();
-  if (!e || !name || !e.desc.trim()) return; // Mô tả必填
+  if (!e || !name || !e.desc.trim()) return; // 描述必填
   const parent = memory.scenes.find(s => s.id === e.parentId);
   const newPath = parent ? [...parent.path, name] : [name];
   const pathChanged = sceneId(newPath) !== sceneId(e.path);
@@ -249,7 +249,7 @@ function saveEdit() {
   let saved = false;
   if (pathChanged) {
     if (memory.scenes.some(s => s.id === sceneId(newPath))) {
-      toast(`Địa điểm 「${newPath.join(' › ')}」 đã tồn tại, không thể ghi đè hoặc gộp.`, 'warning');
+      toast(`Địa điểm 「${newPath.join(' › ')}」 đã tồn tại, không thể ghi đè hay gộp.`, 'warning');
       return;
     }
     // 换父 / 改名 / 插层:一条 reparent 原子完成,连子树平移 + 顺带写新名描述
@@ -258,13 +258,13 @@ function saveEdit() {
     saved = editSceneDesc(e.path, e.desc);
   }
   if (!saved) {
-    toast('Không thể lưu địa điểm, vui lòng xác nhận cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
+    toast('Không lưu được địa điểm, hãy chắc chắn cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
     return;
   }
   editing.value = null;
 }
 
-/* —— Xóa确认(连带子级)—— */
+/* —— 删除确认(连带子级)—— */
 const removing = ref<MemScene | null>(null);
 function askRemove(node: MemScene) {
   removing.value = node;
@@ -289,12 +289,12 @@ function confirmTravel() {
   const target = traveling.value;
   if (!target) return;
   if (!appendChatInput(buildTravelDraft(target))) {
-    toast('Không thể ghi vào ô nhập của ST', 'error');
+    toast('Không ghi được vào ô nhập của ST', 'error');
     return;
   }
   traveling.value = null;
   closeBook();
-  toast('Bản nháp đi đến địa điểm đã điền vào ô nhập', 'success');
+  toast('Đã điền bản nháp di chuyển vào ô nhập', 'success');
 }
 </script>
 
@@ -306,7 +306,7 @@ function confirmTravel() {
         class="bbs-add-mini"
         type="button"
         :disabled="!hasLeaf"
-        :title="hasLeaf ? 'Thêm địa điểm thủ công' : 'Cần có tóm tắt trước để thêm thủ công'"
+        :title="hasLeaf ? 'Thêm địa điểm thủ công' : 'Cần có tóm tắt trước mới thêm thủ công được'"
         @click="openComposer"
       >
         <Icon name="plus" />
@@ -327,7 +327,7 @@ function confirmTravel() {
         <!-- 层级引导轨:每级一条细竖线,在当前脉络上点亮成主干 -->
         <span v-for="d in r.depth" :key="d" class="bbs-scene-rail" :class="{ active: r.onCurrentPath && d <= r.depth }"></span>
 
-        <!-- Có子节点的整张卡片可点折叠(含Mô tả/物品区);叶子卡不可点。操作按钮 @click.stop 不触发 -->
+        <!-- 有子节点的整张卡片可点折叠(含描述/物品区);叶子卡不可点。操作按钮 @click.stop 不触发 -->
         <div
           class="bbs-scene-card"
           :class="{ clickable: r.hasChildren }"
@@ -338,16 +338,16 @@ function confirmTravel() {
               v-if="r.hasChildren"
               class="bbs-scene-toggle"
               :class="{ collapsed: r.isCollapsed }"
-              :title="r.isCollapsed ? 'Mở rộng địa điểm phụ' : 'Thu gọn địa điểm phụ'"
+              :title="r.isCollapsed ? 'Bung địa điểm con' : 'Thu gọn địa điểm con'"
             >
               <Icon name="chevron" />
             </span>
             <span class="bbs-scene-name">{{ r.node.name }}</span>
-            <span v-if="r.isCurrent" class="bbs-scene-here"><Icon name="scenes" />Hiện tại</span>
+            <span v-if="r.isCurrent" class="bbs-scene-here"><Icon name="scenes" />Đang ở</span>
             <span v-else-if="r.isCollapsed" class="bbs-scene-count">{{ childCount(r.node) }}</span>
             <span class="bbs-scene-acts">
-              <button v-if="!r.isCurrent" class="bbs-item-act" type="button" title="Đi đến" @click.stop="askTravel(r.node)"><Icon name="navigate" /></button>
-              <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click.stop="openEdit(r.node)"><Icon name="edit" /></button>
+              <button v-if="!r.isCurrent" class="bbs-item-act" type="button" title="Đi tới" @click.stop="askTravel(r.node)"><Icon name="navigate" /></button>
+              <button class="bbs-item-act" type="button" title="Sửa" @click.stop="openEdit(r.node)"><Icon name="edit" /></button>
               <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click.stop="askRemove(r.node)"><Icon name="trash" /></button>
             </span>
           </div>
@@ -363,10 +363,10 @@ function confirmTravel() {
 
     <div v-else class="bbs-empty">
       <span class="bbs-empty-icon"><Icon name="scenes" /></span>
-      <p>Chưa có địa điểm nào từng đi qua. Khi tóm tắt sẽ ghi lại cảnh đã đi qua, cũng có thể nhấn 「+」 ở góc trên bên phải để thêm thủ công.</p>
+      <p>Chưa có địa điểm nào từng đi qua. Khi tóm tắt, các bối cảnh đã đi qua sẽ được ghi lại, bạn cũng có thể nhấn 「+」 ở góc trên bên phải để tự thêm.</p>
     </div>
 
-    <!-- Thêm弹窗:选上级(已CóĐịa điểm / 顶级)+ 填新名 + Mô tả -->
+    <!-- 添加弹窗:选上级(已有地点 / 顶级)+ 填新名 + 描述 -->
     <ModalMask :open="composerOpen" @close="closeComposer">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="Thêm địa điểm">
         <header class="bbs-modal-head">
@@ -374,7 +374,7 @@ function confirmTravel() {
           <button class="bbs-item-act" type="button" title="Đóng" @click="closeComposer"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Địa điểm cấp trên (chọn từ danh sách, hoặc đặt làm cấp cao nhất)</span>
+          <span class="bbs-modal-label">Địa điểm cấp trên (chọn từ địa điểm đã có, hoặc đặt làm cấp cao nhất)</span>
           <select v-model="newParentId" class="bbs-input">
             <option value="">(Địa điểm cấp cao nhất)</option>
             <option v-for="o in sceneOptions" :key="o.id" :value="o.id">
@@ -388,7 +388,7 @@ function confirmTravel() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Mô tả (bắt buộc)</span>
-          <textarea v-model="newDesc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Địa điểm này là gì, có đặc điểm gì"></textarea>
+          <textarea v-model="newDesc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Nơi này là gì, có đặc điểm gì"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeComposer">Hủy</button>
@@ -397,11 +397,11 @@ function confirmTravel() {
       </div>
     </ModalMask>
 
-    <!-- Chỉnh sửa弹窗:Teleport 出滚动容器,见 ModalMask -->
+    <!-- 编辑弹窗:Teleport 出滚动容器,见 ModalMask -->
     <ModalMask :open="!!editing" @close="cancelEdit">
-      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa địa điểm">
+      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa địa điểm">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa địa điểm</span>
+          <span class="bbs-modal-title">Sửa địa điểm</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelEdit"><Icon name="close" /></button>
         </header>
         <p class="bbs-scene-crumb">{{ editing.path.join(' › ') }}</p>
@@ -410,7 +410,7 @@ function confirmTravel() {
           <input v-model="editing.name" class="bbs-input" type="text" placeholder="Tên địa điểm" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Địa điểm cấp trên (sửa ở đây sẽ di chuyển cùng địa điểm phụ)</span>
+          <span class="bbs-modal-label">Địa điểm cấp trên (đổi ở đây sẽ chuyển cả các địa điểm con)</span>
           <select v-model="editing.parentId" class="bbs-input">
             <option value="">(Địa điểm cấp cao nhất)</option>
             <option v-for="o in editParentOptions" :key="o.id" :value="o.id">
@@ -420,7 +420,7 @@ function confirmTravel() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Mô tả (bắt buộc)</span>
-          <textarea v-model="editing.desc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Địa điểm này là gì, có đặc điểm gì"></textarea>
+          <textarea v-model="editing.desc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Nơi này là gì, có đặc điểm gì"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelEdit">Hủy</button>
@@ -431,14 +431,14 @@ function confirmTravel() {
 
     <ConfirmDialog
       :open="!!traveling"
-      title="Đi đến địa điểm"
+      title="Đi tới địa điểm"
       confirm-text="Điền vào ô nhập"
       confirm-icon="navigate"
       @update:open="v => { if (!v) traveling = null; }"
       @confirm="confirmTravel"
       @cancel="traveling = null"
     >
-      Xác nhận đi đến 「{{ traveling?.path.join(' › ') }}」? Bản nháp sẽ được tạo theo trạng thái địa điểm sau khi đến; không tự động gửi, cũng không sửa ký ức trước. Nếu ô nhập đã có nội dung, nội dung mới sẽ được thêm vào cuối.
+      Xác nhận đi tới 「{{ traveling?.path.join(' › ') }}」? Bản nháp sẽ được tạo theo trạng thái địa điểm sau khi tới nơi; sẽ không tự gửi và cũng không sửa ký ức trước. Nếu ô nhập đã có nội dung thì phần mới được thêm vào cuối.
     </ConfirmDialog>
 
     <ConfirmDialog
@@ -451,7 +451,7 @@ function confirmTravel() {
       @confirm="confirmRemove"
       @cancel="removing = null"
     >
-      Xóa「{{ removing?.name }}」<template v-if="removeChildCount">, và {{ removeChildCount }} địa điểm phụ bên trong</template>. Thao tác này ghi vào tóm tắt mới nhất, xóa tầng có thể hoàn tác.
+      Xóa 「{{ removing?.name }}」<template v-if="removeChildCount"> cùng {{ removeChildCount }} địa điểm con của nó</template>. Thao tác này được ghi vào tóm tắt mới nhất, xóa tầng đó là hoàn tác được.
     </ConfirmDialog>
   </section>
 </template>
@@ -525,7 +525,7 @@ function confirmTravel() {
   background: var(--bbs-surface);
   transition: border-color var(--bbs-dur) var(--bbs-ease), background var(--bbs-dur) var(--bbs-ease);
 }
-/* 当前Nơi ở hiện tại本身:实心强调,作脉络的终点 */
+/* 当前所在地点本身:实心强调,作脉络的终点 */
 .bbs-scene-row.is-current .bbs-scene-card {
   border-color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
@@ -535,7 +535,7 @@ function confirmTravel() {
   align-items: center;
   gap: 8px;
 }
-/* Có子节点的卡片:整卡可点折叠,光标提示 + hover 时箭头变深 */
+/* 有子节点的卡片:整卡可点折叠,光标提示 + hover 时箭头变深 */
 .bbs-scene-card.clickable {
   cursor: pointer;
 }
@@ -623,7 +623,7 @@ function confirmTravel() {
   color: var(--bbs-accent);
 }
 
-/* Chỉnh sửa弹窗里的Đường dẫn面包屑 */
+/* 编辑弹窗里的路径面包屑 */
 .bbs-scene-crumb {
   margin: 0 0 2px;
   font-family: var(--bbs-font-mono);

@@ -12,7 +12,7 @@ import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
 import { computed, nextTick, ref } from 'vue';
 
-// NPC 是从叶子摘要重放出的派生数据,手动操作写入「最新一条Có效叶子」;Không cóCó效叶子时Không có处挂载。
+// NPC 是从叶子摘要重放出的派生数据,手动操作写入「最新一条有效叶子」;无有效叶子时无处挂载。
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
 const protagonistName = computed(() => {
   void derivedMeta.rev;
@@ -34,7 +34,7 @@ function shownAge(age?: string, ageTime?: string): string {
 // 年龄悬浮提示:显示原始锚点,帮用户理解「约26岁」是怎么来的
 function ageTitle(age?: string, ageTime?: string): string {
   if (!age?.trim()) return '';
-  return ageTime?.trim() ? `Ghi lúc ${ageTime.trim()}: ${age.trim()} (tự động suy ra theo thời gian cốt truyện)` : `Tuổi: ${age.trim()}`;
+  return ageTime?.trim() ? `Ghi lúc ${ageTime.trim()}: ${age.trim()} (tự suy ra theo thời gian cốt truyện)` : `Tuổi: ${age.trim()}`;
 }
 const protagonistAge = computed(() => shownAge(memory.protagonist.age, memory.protagonist.ageTime));
 
@@ -115,7 +115,7 @@ function toggleDetailPin(d: MemLifeDetail) {
     return;
   }
   if (lifeGroups.value.pinned.length >= LIFE_PIN_CAP) {
-    toast(`Ghim tối đa ${LIFE_PIN_CAP} mục, hãy bỏ ghim một mục trước`, 'warning');
+    toast(`Chỉ ghim được tối đa ${LIFE_PIN_CAP} mục, hãy bỏ ghim một mục trước`, 'warning');
     return;
   }
   updateLifeDetail(d.id, { tier: 'pinned' });
@@ -155,10 +155,10 @@ const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: no
 
 // 在场分档:与注入端(inject.ts)共用同一权威 classifyNpcPresence —— 读 location + locationPath,
 // 杜绝两套逻辑漂移,确保「界面显示的 = AI 收到的」。四档:
-//   主要Nhân vật(置顶,不论在场)/ 在场(全量)/ 同区域(名+身份+性格)/ Không có mặt(名+身份)。
+//   主要角色(置顶,不论在场)/ 在场(全量)/ 同区域(名+身份+性格)/ 不在场(名+身份)。
 const sortByCreated = (a: MemNpc, b: MemNpc) => a.createdAt - b.createdAt;
 
-// 单趟分桶:每个非主要Nhân vật只判一次在场,避免三个 computed 各判一遍。
+// 单趟分桶:每个非主要角色只判一次在场,避免三个 computed 各判一遍。
 const buckets = computed(() => {
   const present: MemNpc[] = [];
   const nearby: MemNpc[] = [];
@@ -166,7 +166,7 @@ const buckets = computed(() => {
   const here = memory.state.location || '';
   const locPath = memory.state.locationPath;
   for (const n of memory.npcs) {
-    if (n.important) continue; // 主要Nhân vật单列,不进在场判定
+    if (n.important) continue; // 主要角色单列,不进在场判定
     const p = classifyNpcPresence(n, memory.scenes, here, locPath);
     (p === 'present' ? present : p === 'nearby' ? nearby : absent).push(n);
   }
@@ -180,17 +180,17 @@ const present = computed(() => buckets.value.present);
 const nearby = computed(() => buckets.value.nearby);
 const absent = computed(() => buckets.value.absent);
 
-/* —— 随行一Khóa开关:随行→Hủy bỏ(留在Địa điểm hiện tại);非随行→标记随行 —— */
+/* —— 随行一键开关:随行→取消(留在当前地点);非随行→标记随行 —— */
 function toggleFollow(npc: MemNpc) {
   if (npc.follow === true) {
-    // Hủy bỏ随行:留在当前所在地(Không có则留空,成为Không có位置的游离 NPC)
+    // 取消随行:留在当前所在地(无则留空,成为无位置的游离 NPC)
     setNpcFollow(npc.name, false, memory.state.location || '');
   } else {
     setNpcFollow(npc.name, true);
   }
 }
 
-/* —— 主要Nhân vật一Khóa升/降 —— */
+/* —— 主要角色一键升/降 —— */
 function toggleImportant(npc: MemNpc) {
   setNpcImportant(npc.name, !npc.important);
 }
@@ -253,7 +253,7 @@ function addNpc() {
   composerOpen.value = false;
 }
 
-/* —— Chỉnh sửa弹窗 —— */
+/* —— 编辑弹窗 —— */
 interface NpcEditing extends NpcDraft {
   oldName: string;
 }
@@ -301,7 +301,7 @@ function saveEdit() {
   editing.value = null;
 }
 
-/* —— Xóa确认 —— */
+/* —— 删除确认 —— */
 const removing = ref<MemNpc | null>(null);
 function confirmRemove() {
   if (removing.value) removeNpc(removing.value.name);
@@ -317,7 +317,7 @@ function confirmRemove() {
         class="bbs-add-mini"
         type="button"
         :disabled="!hasLeaf"
-        :title="hasLeaf ? 'Thêm nhân vật thủ công' : 'Cần có tóm tắt trước để thêm thủ công'"
+        :title="hasLeaf ? 'Thêm nhân vật thủ công' : 'Cần có tóm tắt trước mới thêm thủ công được'"
         @click="openComposer"
       >
         <Icon name="plus" />
@@ -336,14 +336,14 @@ function confirmRemove() {
           :class="{ 'is-static': !lifeFoldable }"
           :disabled="!lifeFoldable"
           :aria-expanded="lifeShown"
-          :title="lifeFoldable ? (lifeShown ? 'Thu gọn hồ sơ đời sống' : 'Mở rộng hồ sơ đời sống') : ''"
+          :title="lifeFoldable ? (lifeShown ? 'Thu gọn hồ sơ đời sống' : 'Bung hồ sơ đời sống') : ''"
           @click="toggleLifeFold"
         >
           <Icon v-if="lifeFoldable" name="chevron" class="bbs-fold-caret" :class="{ 'is-collapsed': !lifeShown }" />
-          <h2 class="bbs-life-title" title="Mục ghim luôn được gửi; mục có thời hạn/dài hạn hiện theo mức liên quan; mục chìm chỉ kích hoạt bằng từ khóa">Hồ sơ đời sống</h2>
+          <h2 class="bbs-life-title" title="Mục được ghim thì luôn gửi; mục có thời hạn/dài hạn thì nổi lên theo mức liên quan; mục đã cho chìm thì chỉ kích hoạt bằng từ khóa">Hồ sơ đời sống</h2>
           <span v-if="lifeFoldable" class="bbs-fold-count">{{ memory.lifeDetails.length }}</span>
         </button>
-        <span v-if="apiSettings.summaryOnlyMode" class="bbs-npc-grouphint is-local-only">Chỉ dùng để Bách Bảo Thư ghi lại, không gửi cho AI hội thoại chính</span>
+        <span v-if="apiSettings.summaryOnlyMode" class="bbs-npc-grouphint is-local-only">Chỉ để Bách Bảo Thư ghi lại, không gửi cho AI hội thoại chính</span>
         <button
           class="bbs-add-mini"
           type="button"
@@ -379,17 +379,17 @@ function confirmRemove() {
                 <button
                   class="bbs-item-act"
                   type="button"
-                  :title="d.tier === 'archive' ? 'Khôi phục về lớp có thời hạn' : 'Cho chìm (chỉ hiện khi liên quan)'"
+                  :title="d.tier === 'archive' ? 'Đưa về lớp có thời hạn' : 'Cho chìm (chỉ nổi lên khi liên quan)'"
                   @click="toggleDetailArchive(d)"
                 >
                   <Icon :name="d.tier === 'archive' ? 'upload' : 'download'" />
                 </button>
-                <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openDetailEdit(d)"><Icon name="edit" /></button>
+                <button class="bbs-item-act" type="button" title="Sửa" @click="openDetailEdit(d)"><Icon name="edit" /></button>
                 <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="removeDetail(d)"><Icon name="trash" /></button>
               </span>
             </article>
           </div>
-          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">Chưa có chi tiết đời sống. Tóm tắt sẽ ghi lại khi nhân vật chính nói rõ sở thích/thói quen/tình hình gần đây (chỉ ghi những gì đã nói rõ), cũng có thể thêm thủ công.</p>
+          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">Chưa có chi tiết đời sống nào. Khi nhân vật chính nói rõ sở thích/thói quen/tình hình gần đây thì tóm tắt sẽ ghi lại (chỉ ghi những gì đã nói rõ), bạn cũng có thể tự thêm.</p>
         </div>
       </div>
     </div>
@@ -398,7 +398,7 @@ function confirmRemove() {
       <div class="bbs-npc-grouphead">
         <span class="bbs-npc-grouptag is-protagonist"><Icon name="characters" />Nhân vật chính</span>
         <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
-          {{ apiSettings.summaryOnlyMode ? 'Chỉ dùng để Bách Bảo Thư ghi lại, không gửi cho AI hội thoại chính' : 'Luôn gửi đầy đủ, ghi tách riêng với danh sách NPC' }}
+          {{ apiSettings.summaryOnlyMode ? 'Chỉ để Bách Bảo Thư ghi lại, không gửi cho AI hội thoại chính' : 'Luôn gửi đầy đủ, ghi tách riêng với danh sách NPC' }}
         </span>
       </div>
       <article class="bbs-npc bbs-protagonist">
@@ -412,7 +412,7 @@ function confirmRemove() {
                 class="bbs-item-act"
                 type="button"
                 :disabled="!hasLeaf"
-                :title="hasLeaf ? 'Chỉnh sửa hồ sơ hiện tại của nhân vật chính' : 'Cần có tóm tắt trước mới chỉnh sửa được'"
+                :title="hasLeaf ? 'Sửa hồ sơ hiện tại của nhân vật chính' : 'Cần có tóm tắt trước mới sửa được'"
                 @click="openProtagonistEdit"
               >
                 <Icon name="edit" />
@@ -425,16 +425,16 @@ function confirmRemove() {
             <div v-if="memory.protagonist.outfit" class="bbs-npc-field f-outfit"><dt>Trang phục</dt><dd>{{ memory.protagonist.outfit }}</dd></div>
             <div v-if="memory.protagonist.condition" class="bbs-npc-field f-cond"><dt>Trạng thái</dt><dd>{{ memory.protagonist.condition }}</dd></div>
           </dl>
-          <p v-else-if="!protagonistHasData" class="bbs-npc-mainhint">Chưa có ghi chép trạng thái nhân vật chính. Các tóm tắt sau sẽ bổ sung dần từ những sự thật rõ ràng trong cốt truyện.</p>
+          <p v-else-if="!protagonistHasData" class="bbs-npc-mainhint">Chưa có ghi chép trạng thái của nhân vật chính. Các tóm tắt sau sẽ bổ sung dần từ những sự thật rõ ràng trong cốt truyện.</p>
         </div>
       </article>
     </div>
 
     <div v-if="memory.npcs.length" class="bbs-npc-groups">
-      <!-- 主要Nhân vật:核心主演,永远全量发送。这里突出「即时状态面板」(着装/状态/所在),弱化身份档案 -->
+      <!-- 主要角色:核心主演,永远全量发送。这里突出「即时状态面板」(着装/状态/所在),弱化身份档案 -->
       <div v-if="mains.length" class="bbs-npc-group">
         <div class="bbs-npc-grouphead">
-          <span class="bbs-npc-grouptag is-main"><Icon name="star" />Nhân vật chính</span>
+          <span class="bbs-npc-grouptag is-main"><Icon name="star" />Nhân vật trọng yếu</span>
           <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
             {{ apiSettings.summaryOnlyMode ? 'Vẫn tập trung duy trì trạng thái, nhưng không gửi cho AI hội thoại chính' : 'Luôn gửi theo cốt truyện, tập trung duy trì trạng thái hiện tại' }}
           </span>
@@ -448,8 +448,8 @@ function confirmRemove() {
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span v-if="n.title" class="bbs-npc-flag">{{ n.title }}</span>
                 <span class="bbs-npc-acts">
-                  <button class="bbs-item-act bbs-npc-star active" type="button" title="Nhân vật chính · Nhấn hủy" @click="toggleImportant(n)"><Icon name="star" /></button>
-                  <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openEdit(n)"><Icon name="edit" /></button>
+                  <button class="bbs-item-act bbs-npc-star active" type="button" title="Nhân vật trọng yếu · nhấn để bỏ" @click="toggleImportant(n)"><Icon name="star" /></button>
+                  <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
@@ -458,10 +458,10 @@ function confirmRemove() {
                 <div v-if="n.outfit" class="bbs-npc-field f-outfit"><dt>Trang phục</dt><dd>{{ n.outfit }}</dd></div>
                 <div v-if="n.condition" class="bbs-npc-field f-cond"><dt>Trạng thái</dt><dd>{{ n.condition }}</dd></div>
                 <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
-                  <dt>Nơi ở</dt><dd>{{ n.follow ? 'Đồng hành cùng nhân vật chính' : n.location }}</dd>
+                  <dt>Đang ở</dt><dd>{{ n.follow ? 'Đi cùng nhân vật chính' : n.location }}</dd>
                 </div>
               </dl>
-              <p v-else class="bbs-npc-mainhint">Chưa có ghi chép trạng thái —— Chỉnh sửa để bổ sung trang phục / trạng thái / nơi ở hiện tại.</p>
+              <p v-else class="bbs-npc-mainhint">Chưa có ghi chép trạng thái —— vào phần sửa để bổ sung trang phục / trạng thái / nơi ở hiện tại.</p>
             </div>
           </article>
         </div>
@@ -488,7 +488,7 @@ function confirmRemove() {
                   <button
                     class="bbs-item-act bbs-npc-star"
                     type="button"
-                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật chính (chỉ điều chỉnh nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật chính (luôn gửi toàn bộ, theo dõi trạng thái)'"
+                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật trọng yếu (chỉ đổi cách nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật trọng yếu (luôn gửi đầy đủ, theo dõi trạng thái)'"
                     @click="toggleImportant(n)"
                   >
                     <Icon name="star" />
@@ -497,12 +497,12 @@ function confirmRemove() {
                     class="bbs-item-act bbs-npc-pin"
                     :class="{ active: n.follow }"
                     type="button"
-                    :title="n.follow ? 'Đang đồng hành · Nhấn hủy (ở lại địa điểm hiện tại)' : 'Đánh dấu đồng hành'"
+                    :title="n.follow ? 'Đang đồng hành · nhấn để bỏ (ở lại địa điểm hiện tại)' : 'Đánh dấu là bạn đồng hành'"
                     @click="toggleFollow(n)"
                   >
                     <Icon name="pin" />
                   </button>
-                  <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openEdit(n)"><Icon name="edit" /></button>
+                  <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
@@ -525,7 +525,7 @@ function confirmRemove() {
         <div class="bbs-npc-grouphead">
           <span class="bbs-npc-grouptag is-nearby">Cùng khu vực</span>
           <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
-            {{ apiSettings.summaryOnlyMode ? 'Vẫn ghi phân lớp theo cùng khu vực, nhưng không gửi cho AI hội thoại chính' : 'Ở gần đây, gửi tên, thân phận và tính cách' }}
+            {{ apiSettings.summaryOnlyMode ? 'Vẫn ghi phân mức theo cùng khu vực, nhưng không gửi cho AI hội thoại chính' : 'Ở gần đây, gửi tên, thân phận và tính cách' }}
           </span>
         </div>
         <div class="bbs-npc-list">
@@ -540,7 +540,7 @@ function confirmRemove() {
                   <button
                     class="bbs-item-act bbs-npc-star"
                     type="button"
-                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật chính (chỉ điều chỉnh nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật chính (luôn gửi toàn bộ, theo dõi trạng thái)'"
+                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật trọng yếu (chỉ đổi cách nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật trọng yếu (luôn gửi đầy đủ, theo dõi trạng thái)'"
                     @click="toggleImportant(n)"
                   >
                     <Icon name="star" />
@@ -548,12 +548,12 @@ function confirmRemove() {
                   <button
                     class="bbs-item-act bbs-npc-pin"
                     type="button"
-                    title="Đánh dấu bạn đồng hành (sẽ đi cùng nhân vật chính)"
+                    title="Đánh dấu là bạn đồng hành (sẽ có mặt cùng nhân vật chính)"
                     @click="toggleFollow(n)"
                   >
                     <Icon name="pin" />
                   </button>
-                  <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openEdit(n)"><Icon name="edit" /></button>
+                  <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
@@ -567,12 +567,12 @@ function confirmRemove() {
         </div>
       </div>
 
-      <!-- Không có mặt:只发名+身份给 AI,这里也压暗、收起细节 -->
+      <!-- 不在场:只发名+身份给 AI,这里也压暗、收起细节 -->
       <div v-if="absent.length" class="bbs-npc-group">
         <div class="bbs-npc-grouphead">
           <span class="bbs-npc-grouptag">Không có mặt</span>
           <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
-            {{ apiSettings.summaryOnlyMode ? 'Vẫn giữ phân lớp danh sách, nhưng không gửi cho AI hội thoại chính' : 'Chỉ gửi tên và thân phận, tiết kiệm token' }}
+            {{ apiSettings.summaryOnlyMode ? 'Vẫn giữ phân mức danh sách, nhưng không gửi cho AI hội thoại chính' : 'Chỉ gửi tên và thân phận, tiết kiệm token' }}
           </span>
         </div>
         <div class="bbs-npc-list">
@@ -583,12 +583,12 @@ function confirmRemove() {
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
                 <span v-if="n.location" class="bbs-npc-flag"><Icon name="scenes" />{{ n.location }}</span>
-                <span v-else class="bbs-npc-flag is-nowhere">Không rõ vị trí</span>
+                <span v-else class="bbs-npc-flag is-nowhere">Không rõ ở đâu</span>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
                     type="button"
-                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật chính (chỉ điều chỉnh nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật chính (luôn gửi toàn bộ, theo dõi trạng thái)'"
+                    :title="apiSettings.summaryOnlyMode ? 'Đánh dấu nhân vật trọng yếu (chỉ đổi cách nhóm nhân vật trong Bách Bảo Thư)' : 'Đánh dấu nhân vật trọng yếu (luôn gửi đầy đủ, theo dõi trạng thái)'"
                     @click="toggleImportant(n)"
                   >
                     <Icon name="star" />
@@ -596,12 +596,12 @@ function confirmRemove() {
                   <button
                     class="bbs-item-act bbs-npc-pin"
                     type="button"
-                    title="Đánh dấu bạn đồng hành (sẽ đi cùng nhân vật chính)"
+                    title="Đánh dấu là bạn đồng hành (sẽ có mặt cùng nhân vật chính)"
                     @click="toggleFollow(n)"
                   >
                     <Icon name="pin" />
                   </button>
-                  <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click="openEdit(n)"><Icon name="edit" /></button>
+                  <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
@@ -617,13 +617,13 @@ function confirmRemove() {
 
     <div v-else class="bbs-empty">
       <span class="bbs-empty-icon"><Icon name="npcs" /></span>
-      <p>Chưa có NPC nào xuất hiện. Khi tóm tắt sẽ ghi lại những nhân vật có giao thiệp với nhân vật chính, cũng có thể nhấn 「+」 ở góc trên bên phải để thêm thủ công.</p>
+      <p>Chưa có NPC nào xuất hiện. Khi tóm tắt, những nhân vật có giao thiệp với nhân vật chính sẽ được ghi lại, bạn cũng có thể nhấn 「+」 ở góc trên bên phải để tự thêm.</p>
     </div>
 
     <ModalMask :open="!!protagonistEditing" @close="cancelProtagonistEdit">
-      <div v-if="protagonistEditing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa hồ sơ nhân vật chính">
+      <div v-if="protagonistEditing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa hồ sơ nhân vật chính">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa hồ sơ nhân vật chính</span>
+          <span class="bbs-modal-title">Sửa hồ sơ nhân vật chính</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelProtagonistEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
@@ -631,7 +631,7 @@ function confirmRemove() {
           <input v-model="protagonistEditing.gender" class="bbs-input" type="text" placeholder="Ví dụ: Nam, Nữ" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự động suy ra theo thời gian cốt truyện)</span>
+          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự suy ra theo thời gian cốt truyện)</span>
           <input v-model="protagonistEditing.age" class="bbs-input" type="text" placeholder="Ví dụ: 25, ngoài hai mươi" />
         </label>
         <label class="bbs-modal-field">
@@ -640,7 +640,7 @@ function confirmRemove() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Ngoại hình ổn định / Đặc điểm cơ thể</span>
-          <textarea v-model="protagonistEditing.appearance" class="bbs-input bbs-modal-textarea" rows="2" placeholder="Ví dụ: tóc ngắn đen, sẹo ở chân mày trái"></textarea>
+          <textarea v-model="protagonistEditing.appearance" class="bbs-input bbs-modal-textarea" rows="2" placeholder="Ví dụ: tóc ngắn màu đen, sẹo ở chân mày trái"></textarea>
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Trang phục hiện tại</span>
@@ -648,7 +648,7 @@ function confirmRemove() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Trạng thái cơ thể / Sức khỏe hiện tại</span>
-          <textarea v-model="protagonistEditing.condition" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Không có bất thường thì để trống"></textarea>
+          <textarea v-model="protagonistEditing.condition" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Không có gì bất thường thì để trống"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelProtagonistEdit">Hủy</button>
@@ -661,7 +661,7 @@ function confirmRemove() {
     <ModalMask :open="!!detailEditing" @close="cancelDetailEdit">
       <div v-if="detailEditing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chi tiết đời sống">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">{{ detailEditing.id ? 'Chỉnh sửa chi tiết đời sống' : 'Thêm chi tiết đời sống' }}</span>
+          <span class="bbs-modal-title">{{ detailEditing.id ? 'Sửa chi tiết đời sống' : 'Thêm chi tiết đời sống' }}</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelDetailEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
@@ -703,11 +703,11 @@ function confirmRemove() {
           <input v-model="draft.gender" class="bbs-input" type="text" placeholder="Ví dụ: Nam, Nữ" @keydown.enter="addNpc" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự động suy ra theo thời gian cốt truyện)</span>
+          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự suy ra theo thời gian cốt truyện)</span>
           <input v-model="draft.age" class="bbs-input" type="text" placeholder="Ví dụ: 25, ngoài hai mươi" @keydown.enter="addNpc" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Giới tính</span>
+          <span class="bbs-modal-label">Thân phận (nghề nghiệp / quan hệ với nhân vật chính)</span>
           <textarea v-model="draft.title" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: chưởng quầy Khách sạn Quy Nhạn, thanh mai trúc mã"></textarea>
         </label>
         <label class="bbs-modal-field">
@@ -720,37 +720,33 @@ function confirmRemove() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Tính cách</span>
-          <textarea v-model="draft.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Chưởng quỳ Quán trọ Quy Nhạn, Thanh mai trúc mã"></textarea>
+          <textarea v-model="draft.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: ít nói, bênh người nhà"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tính cách</span>
-          <textarea v-model="draft.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Ít nói, Bảo vệ người mình"></textarea>
-        </label>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Mô tả ngoại hình (đặc điểm cố định: màu tóc / vóc dáng / sẹo, không ghi trang phục)</span>
+          <span class="bbs-modal-label">Mô tả ngoại hình (đặc điểm cố định: màu tóc / vóc dáng / sẹo, đừng ghi trang phục)</span>
           <textarea v-model="draft.desc" class="bbs-input bbs-modal-textarea" rows="2" placeholder="Tùy chọn"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Trang phục hiện tại (thay đổi theo cốt truyện)</span>
-          <textarea v-model="draft.outfit" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Áo choàng đỏ, Đeo trường kiếm"></textarea>
+          <span class="bbs-modal-label">Trang phục hiện tại (sẽ đổi theo cốt truyện)</span>
+          <textarea v-model="draft.outfit" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: áo choàng đỏ, đeo trường kiếm"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Trạng thái hiện tại (Bị thương / Mệt mỏi..., không có thì để trống)</span>
+          <span class="bbs-modal-label">Trạng thái hiện tại (bị thương / mệt mỏi..., không có thì để trống)</span>
           <textarea v-model="draft.condition" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Tùy chọn"></textarea>
         </label>
         <label class="bbs-modal-field bbs-modal-check">
           <input v-model="draft.important" type="checkbox" class="bbs-checkbox" />
           <span class="bbs-modal-label">
-            {{ apiSettings.summaryOnlyMode ? 'Nhân vật chính (diễn viên cốt lõi, chỉ tập trung theo dõi trạng thái trong Bách Bảo Thư)' : 'Nhân vật chính (diễn viên cốt lõi, luôn gửi toàn bộ, tập trung theo dõi trạng thái)' }}
+            {{ apiSettings.summaryOnlyMode ? 'Nhân vật trọng yếu (vai chính cốt lõi, chỉ theo dõi trạng thái trong Bách Bảo Thư)' : 'Nhân vật trọng yếu (vai chính cốt lõi, luôn gửi đầy đủ và theo dõi sát trạng thái)' }}
           </span>
         </label>
         <label class="bbs-modal-field bbs-modal-check">
           <input v-model="draft.follow" type="checkbox" class="bbs-checkbox" />
-          <span class="bbs-modal-label">Bạn đồng hành (đi theo nhân vật chính, luôn có mặt)</span>
+          <span class="bbs-modal-label">Bạn đồng hành (di chuyển theo nhân vật chính, luôn có mặt)</span>
         </label>
         <label v-if="!draft.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">Nơi ở hiện tại</span>
-          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Quán trọ Quy Nhạn, Hoàng cung"></textarea>
+          <span class="bbs-modal-label">Địa điểm đang ở</span>
+          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Khách sạn Quy Nhạn, Vương cung"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeComposer">Hủy</button>
@@ -759,11 +755,11 @@ function confirmRemove() {
       </div>
     </ModalMask>
 
-    <!-- Chỉnh sửa弹窗 -->
+    <!-- 编辑弹窗 -->
     <ModalMask :open="!!editing" @close="cancelEdit">
-      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Chỉnh sửa nhân vật">
+      <div v-if="editing" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Sửa nhân vật">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">Chỉnh sửa nhân vật</span>
+          <span class="bbs-modal-title">Sửa nhân vật</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
@@ -775,11 +771,11 @@ function confirmRemove() {
           <input v-model="editing.gender" class="bbs-input" type="text" placeholder="Ví dụ: Nam, Nữ" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự động suy ra theo thời gian cốt truyện; không sửa thì giữ mốc cũ)</span>
+          <span class="bbs-modal-label">Tuổi (ghi giá trị tại thời điểm đó, tự suy ra theo thời gian cốt truyện; không sửa thì giữ mốc cũ)</span>
           <input v-model="editing.age" class="bbs-input" type="text" placeholder="Ví dụ: 25, ngoài hai mươi" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Giới tính</span>
+          <span class="bbs-modal-label">Thân phận (nghề nghiệp / quan hệ với nhân vật chính)</span>
           <textarea v-model="editing.title" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: chưởng quầy Khách sạn Quy Nhạn, thanh mai trúc mã"></textarea>
         </label>
         <label class="bbs-modal-field">
@@ -792,37 +788,33 @@ function confirmRemove() {
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Tính cách</span>
-          <textarea v-model="editing.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Chưởng quỳ Quán trọ Quy Nhạn, Thanh mai trúc mã"></textarea>
+          <textarea v-model="editing.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: ít nói, bênh người nhà"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Tính cách</span>
-          <textarea v-model="editing.personality" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Ít nói, Bảo vệ người mình"></textarea>
-        </label>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Mô tả ngoại hình (đặc điểm cố định: màu tóc / vóc dáng / sẹo, không ghi trang phục)</span>
+          <span class="bbs-modal-label">Mô tả ngoại hình (đặc điểm cố định: màu tóc / vóc dáng / sẹo, đừng ghi trang phục)</span>
           <textarea v-model="editing.desc" class="bbs-input bbs-modal-textarea" rows="2" placeholder="Tùy chọn"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Trang phục hiện tại (thay đổi theo cốt truyện)</span>
-          <textarea v-model="editing.outfit" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Áo choàng đỏ, Đeo trường kiếm"></textarea>
+          <span class="bbs-modal-label">Trang phục hiện tại (sẽ đổi theo cốt truyện)</span>
+          <textarea v-model="editing.outfit" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: áo choàng đỏ, đeo trường kiếm"></textarea>
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Trạng thái hiện tại (Bị thương / Mệt mỏi..., không có thì để trống)</span>
+          <span class="bbs-modal-label">Trạng thái hiện tại (bị thương / mệt mỏi..., không có thì để trống)</span>
           <textarea v-model="editing.condition" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Tùy chọn"></textarea>
         </label>
         <label class="bbs-modal-field bbs-modal-check">
           <input v-model="editing.important" type="checkbox" class="bbs-checkbox" />
           <span class="bbs-modal-label">
-            {{ apiSettings.summaryOnlyMode ? 'Nhân vật chính (diễn viên cốt lõi, chỉ tập trung theo dõi trạng thái trong Bách Bảo Thư)' : 'Nhân vật chính (diễn viên cốt lõi, luôn gửi toàn bộ, tập trung theo dõi trạng thái)' }}
+            {{ apiSettings.summaryOnlyMode ? 'Nhân vật trọng yếu (vai chính cốt lõi, chỉ theo dõi trạng thái trong Bách Bảo Thư)' : 'Nhân vật trọng yếu (vai chính cốt lõi, luôn gửi đầy đủ và theo dõi sát trạng thái)' }}
           </span>
         </label>
         <label class="bbs-modal-field bbs-modal-check">
           <input v-model="editing.follow" type="checkbox" class="bbs-checkbox" />
-          <span class="bbs-modal-label">Bạn đồng hành (đi theo nhân vật chính, luôn có mặt)</span>
+          <span class="bbs-modal-label">Bạn đồng hành (di chuyển theo nhân vật chính, luôn có mặt)</span>
         </label>
         <label v-if="!editing.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">Nơi ở hiện tại</span>
-          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Quán trọ Quy Nhạn, Hoàng cung"></textarea>
+          <span class="bbs-modal-label">Địa điểm đang ở</span>
+          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Khách sạn Quy Nhạn, Vương cung"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelEdit">Hủy</button>
@@ -841,7 +833,7 @@ function confirmRemove() {
       @confirm="confirmRemove"
       @cancel="removing = null"
     >
-      Xóa "{{ removing?.name }}". Thao tác này ghi vào tóm tắt mới nhất, xóa tầng có thể hoàn tác.
+      Xóa 「{{ removing?.name }}」. Thao tác này được ghi vào tóm tắt mới nhất, xóa tầng đó là hoàn tác được.
     </ConfirmDialog>
   </section>
 </template>
@@ -870,7 +862,7 @@ function confirmRemove() {
   gap: 8px;
 }
 
-/* 分组头:在场/Không có mặt是这页的信息骨架(= AI 实际收到的分档),用细标签 + 一句说明点明取舍 */
+/* 分组头:在场/不在场是这页的信息骨架(= AI 实际收到的分档),用细标签 + 一句说明点明取舍 */
 .bbs-npc-grouphead {
   display: flex;
   align-items: baseline;
@@ -889,13 +881,13 @@ function confirmRemove() {
   background: var(--bbs-accent);
   color: var(--bbs-accent-ink);
 }
-/* 同区域:描边空心 pill —— 介于「在场(实心强调)」与「Không có mặt(实心灰底)」之间 */
+/* 同区域:描边空心 pill —— 介于「在场(实心强调)」与「不在场(实心灰底)」之间 */
 .bbs-npc-grouptag.is-nearby {
   background: transparent;
   border: 1px solid var(--bbs-line-strong);
   padding: 1px 8px; /* 补偿 1px 边框,保持与实心标签等高 */
 }
-/* 主要Nhân vật分组标签:同强调底色 + 星标,与置顶组的「核心」地位呼应 */
+/* 主要角色分组标签:同强调底色 + 星标,与置顶组的「核心」地位呼应 */
 .bbs-npc-grouptag.is-main {
   display: inline-flex;
   align-items: center;
@@ -925,7 +917,7 @@ function confirmRemove() {
   gap: 8px;
 }
 
-/* —— Nhân vật卡:与物品/场景同款的安静卡片。在场/随行只用「左侧一道色条」表态,
+/* —— 角色卡:与物品/场景同款的安静卡片。在场/随行只用「左侧一道色条」表态,
       不再用大圆球——保持列表整体的克制,把强调留给那道竖条。 —— */
 .bbs-npc {
   position: relative;
@@ -973,7 +965,7 @@ function confirmRemove() {
   width: 3px;
   opacity: 1;
 }
-/* 主要Nhân vật:整条左色条加粗实色,卡片更醒目,呼应「核心主演」地位 */
+/* 主要角色:整条左色条加粗实色,卡片更醒目,呼应「核心主演」地位 */
 .bbs-npc.is-main::before {
   width: 4px;
   opacity: 1;
@@ -981,7 +973,7 @@ function confirmRemove() {
 .bbs-npc.is-main {
   border-color: var(--bbs-line-strong);
 }
-/* Không có mặt:整行压暗 + 虚线框,与「只发名+身份」的弱化呼应 */
+/* 不在场:整行压暗 + 虚线框,与「只发名+身份」的弱化呼应 */
 .bbs-npc.is-absent {
   background: transparent;
   border-style: dashed;
@@ -997,7 +989,7 @@ function confirmRemove() {
   flex-direction: column;
   gap: 4px;
 }
-/* 头行:Tên + 一枚状态标(随行/所在地)+ 操作区。Tên占自然宽,状态标吃剩余宽并截断,
+/* 头行:名字 + 一枚状态标(随行/所在地)+ 操作区。名字占自然宽,状态标吃剩余宽并截断,
    操作区固定不被挤。身份不在这行——长身份单独成段,不再挤乱头行。 */
 .bbs-npc-head {
   display: flex;
@@ -1017,13 +1009,6 @@ function confirmRemove() {
   white-space: nowrap;
 }
 /* 性别小标签:紧凑灰色括注,跟在名字后面 */
-.bbs-npc-gender {
-  font-size: 11px;
-  color: var(--bbs-ink-muted);
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-/* Nhãn giới tính: nhỏ gọn, chữ xám, theo sau tên nhân vật */
 .bbs-npc-gender {
   font-size: 11px;
   color: var(--bbs-ink-muted);
@@ -1057,8 +1042,8 @@ function confirmRemove() {
   opacity: 0.7;
 }
 
-/* —— 字段表:身份/性格/外貌统一成「彩色类别标签 + Nội dung」的对齐行。
-      标签同宽左对齐成一条竖列,用语义色区分类别,Nội dung统一字号——治「三行同灰、层次乱」。 —— */
+/* —— 字段表:身份/性格/外貌统一成「彩色类别标签 + 内容」的对齐行。
+      标签同宽左对齐成一条竖列,用语义色区分类别,内容统一字号——治「三行同灰、层次乱」。 —— */
 .bbs-npc-fields {
   margin: 2px 0 0;
   display: flex;
@@ -1080,7 +1065,7 @@ function confirmRemove() {
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0.04em;
-  /* Mặc định中性,具体类别在下方各自染色 */
+  /* 默认中性,具体类别在下方各自染色 */
   background: var(--bbs-surface-2);
   color: var(--bbs-ink-muted);
 }
@@ -1093,7 +1078,7 @@ function confirmRemove() {
   color: var(--bbs-ink-soft);
   word-break: break-word;
 }
-/* 身份:强调金标签——这是最关Khóa的一类身份信息 */
+/* 身份:强调金标签——这是最关键的一类身份信息 */
 .bbs-npc-field.f-title dt {
   background: var(--bbs-accent-soft);
   color: var(--bbs-accent);
@@ -1101,7 +1086,7 @@ function confirmRemove() {
 .bbs-npc-field.f-title dd {
   color: var(--bbs-ink);
 }
-/* Trang phục:暖色标签——即时层核心,与「会变的当前状态」呼应,Nội dung也加重 */
+/* 着装:暖色标签——即时层核心,与「会变的当前状态」呼应,内容也加重 */
 .bbs-npc-field.f-outfit dt {
   background: var(--bbs-warning-soft);
   color: var(--bbs-warning);
@@ -1114,7 +1099,7 @@ function confirmRemove() {
   background: var(--bbs-danger-soft);
   color: var(--bbs-danger);
 }
-/* Tính cách:中性偏暖(沿用Mặc định中性,与档案层弱化一致) */
+/* 性格:中性偏暖(沿用默认中性,与档案层弱化一致) */
 .bbs-npc-field.f-trait dt {
   background: var(--bbs-surface-2);
   color: var(--bbs-ink-muted);
@@ -1130,7 +1115,7 @@ function confirmRemove() {
 /* 人际(与其他角色):中性标签(档案层次要细节) */
 /* 外貌 / 所在:中性标签(沿用默认),作次要细节 */
 
-/* 主要Nhân vậtKhông có状态时的占位提示:引导补录当前状态,避免空卡 */
+/* 主要角色无状态时的占位提示:引导补录当前状态,避免空卡 */
 .bbs-npc-mainhint {
   margin: 4px 0 0;
   font-size: 12px;
@@ -1138,16 +1123,9 @@ function confirmRemove() {
   color: var(--bbs-ink-muted);
 }
 
-/* PC(支持 hover)上操作按钮Mặc định隐藏,悬停整卡才浮现;触屏常驻(与物品页一致) */
+/* PC(支持 hover)上操作按钮默认隐藏,悬停整卡才浮现;触屏常驻(与物品页一致) */
 @media (hover: hover) {
-  /* Nhãn giới tính: nhỏ gọn, chữ xám, theo sau tên nhân vật */
-.bbs-npc-gender {
-  font-size: 11px;
-  color: var(--bbs-ink-muted);
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.bbs-npc-acts {
+  .bbs-npc-acts {
     opacity: 0;
     transition: opacity var(--bbs-dur) var(--bbs-ease);
   }
@@ -1186,7 +1164,7 @@ function confirmRemove() {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
 }
-/* 主要Nhân vật星标:激活态点亮(实心感由强调色填充表达) */
+/* 主要角色星标:激活态点亮(实心感由强调色填充表达) */
 .bbs-npc-star.active {
   color: var(--bbs-accent);
 }
@@ -1194,15 +1172,8 @@ function confirmRemove() {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
 }
-/* 主要Nhân vật卡的操作区常驻(置顶组Không có需 hover 才显,星标本身就是状态指示) */
-.bbs-npc.is-main /* Nhãn giới tính: nhỏ gọn, chữ xám, theo sau tên nhân vật */
-.bbs-npc-gender {
-  font-size: 11px;
-  color: var(--bbs-ink-muted);
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.bbs-npc-acts {
+/* 主要角色卡的操作区常驻(置顶组无需 hover 才显,星标本身就是状态指示) */
+.bbs-npc.is-main .bbs-npc-acts {
   opacity: 1;
 }
 .bbs-protagonist .bbs-npc-acts {
@@ -1214,7 +1185,7 @@ function confirmRemove() {
   min-height: 60px;
   font-family: inherit;
 }
-/* 自适应高度:Mặc định贴合一行,Nội dung多才长高(v-autosize 量 scrollHeight 写回);
+/* 自适应高度:默认贴合一行,内容多才长高(v-autosize 量 scrollHeight 写回);
    min-height 归零、resize 交给指令,封顶后滚动。 */
 .bbs-modal-autogrow {
   resize: none;

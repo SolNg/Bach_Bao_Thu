@@ -285,7 +285,7 @@ const summaryNpc = fmtNpcSummaryList([{
   condition: '左臂受伤',
 }]);
 occurrence(summaryNpc, 'Với nhân vật chính: 主角的导师,态度严厉', 1, '摘要输入应包含一次与主角关系');
-occurrence(summaryNpc, 'Quan hệ khác: 鲍勃之姐 与卡萝有旧怨', 1, '摘要输入应包含一次长期关系');
+occurrence(summaryNpc, 'Quan hệ với người khác: 鲍勃之姐 与卡萝有旧怨', 1, '摘要输入应包含一次长期关系');
 occurrence(summaryNpc, '  - ★ 阿黛尔', 1, '一个 NPC 不应因两类关系被拆成重复记录');
 equal(fmtNpcSummaryList([]), '  (Không có)', '空 NPC 名册应保持既有占位格式');
 

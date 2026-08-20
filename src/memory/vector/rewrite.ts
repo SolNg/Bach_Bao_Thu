@@ -1,15 +1,15 @@
 /**
  * 向量召回的查询重写(Query Rewrite)。
  *
- * 复刻 Horae 的「小模型把当前剧情重写成 INTENT + 多mục检索 Q」思路与提示词(用户已优化版),
- * 但**上下文构造是Bách Bảo Thư自己的**(见 .carryover-plan.md「查询重写上下文构造」):
- *  结构 = [历史剧情Tóm tắt] + 最近窗口全文 + [状态快照] + [用户输入]
+ * 复刻 Horae 的「小模型把当前剧情重写成 INTENT + 多条检索 Q」思路与提示词(用户已优化版),
+ * 但**上下文构造是柏宝书自己的**(见 .carryover-plan.md「查询重写上下文构造」):
+ *  结构 = [历史剧情摘要] + 最近窗口全文 + [状态快照] + [用户输入]
  *  - 状态一律走 deriveMemory(不假设 getLatestState 干净);
  *  - 状态快照精确放置:从窗口起点扫到第一个「无有效叶子」的楼停下,
  *    快照 = deriveMemory(chat, 洞楼index),插在「连续叶子前缀末尾」之后、洞楼之前;
  *  - 快照只含**滚出窗口的主角档案/items/plans**(时间/地点/在场已在全文里,不重复)。
  *
- * 产出多mục query,各自 embed → 后端 vec/search 多路检索 + RRF 融合;INTENT 兼作 rerank 的 query。
+ * 产出多条 query,各自 embed → 后端 vec/search 多路检索 + RRF 融合;INTENT 兼作 rerank 的 query。
  * 任何失败都抛错,由召回侧 catch 后降级为「最近上下文当单 query」。
  */
 
@@ -24,15 +24,15 @@ import { memory } from '../store';
 import { cleanBody } from '../timeTag';
 import { fetchWithTimeoutRetry } from './embed';
 
-/** rewrite 模型最多取几mục query(对齐 Horae) */
+/** rewrite 模型最多取几条 query(对齐 Horae) */
 const MAX_QUERIES = 6;
-/** 单mục query 限长 */
+/** 单条 query 限长 */
 const MAX_QUERY_LEN = 220;
 
 export interface RewriteResult {
-  /** Bối cảnh意图描述(兼作 rerank 的 query) */
+  /** 场景意图描述(兼作 rerank 的 query) */
   intent: string;
-  /** 多mục检索 query(已去重限长) */
+  /** 多条检索 query(已去重限长) */
   queries: string[];
 }
 
@@ -41,7 +41,7 @@ interface ChatMsg {
   content: string;
 }
 
-/** 把楼层正文清洗成可读文本,与喂Tóm tắt模型同口径(cleanBody:裁正文段 + 整块删噪声标签 + 时间转文本)。 */
+/** 把楼层正文清洗成可读文本,与喂摘要模型同口径(cleanBody:裁正文段 + 整块删噪声标签 + 时间转文本)。 */
 function cleanFloor(m: STMessage): string {
   return cleanBody(m.mes);
 }
@@ -54,7 +54,7 @@ function buildStateSnapshot(chat: STMessage[], upTo: number): string {
   const st = deriveMemory(chat, upTo);
   const lines: string[] = [];
   if (Object.values(st.protagonist).some(Boolean)) {
-    lines.push(`Hồ sơ nhân vật chính hiện tại:\n${fmtProtagonist(st.protagonist)}`);
+    lines.push(`Hồ sơ hiện tại của nhân vật chính:\n${fmtProtagonist(st.protagonist)}`);
   }
   if (st.items.length) {
     lines.push(`Danh sách vật phẩm:\n${fmtItems(st.items.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })))}`);
@@ -64,10 +64,10 @@ function buildStateSnapshot(chat: STMessage[], upTo: number): string {
   }
   const openPlans = st.plans.filter(p => p.status === 'open');
   if (openPlans.length) {
-    lines.push(`Kế hoạch/Huyền niệm chưa giải quyết:\n${fmtPlans(openPlans.map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime })))}`);
+    lines.push(`Kế hoạch/huyền niệm chưa kết thúc:\n${fmtPlans(openPlans.map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime })))}`);
   }
   if (!lines.length) return '';
-  return `[Ảnh chụp trạng thái: dưới đây là hồ sơ nhân vật chính, vật phẩm, NPC và kế hoạch chưa kết thúc đã trôi khỏi cửa sổ gần nhất nhưng vẫn còn hiệu lực, để bạn phân tích các chỉ định mơ hồ]\n${lines.join('\n')}`;
+  return `[Ảnh chụp trạng thái: dưới đây là hồ sơ nhân vật chính, vật phẩm, NPC và kế hoạch chưa kết thúc đã trôi khỏi cửa sổ gần nhất nhưng vẫn còn hiệu lực, để bạn phân giải các chỉ định mơ hồ]\n${lines.join('\n')}`;
 }
 
 /**
@@ -86,18 +86,18 @@ function findSnapshotCut(chat: STMessage[], windowStart: number): number {
  * 构造发给 rewrite 模型的消息序列。
  *
  * ⚠️ 许多向量渠道要求 system 消息**仅允许出现在数组最开头**,中间不得再有 system。
- * 故对齐 Horae 的形态:**开头唯一一mục system + 中间纯 user/assistant 对话 + 结尾一mục user**。
- *  - 历史剧情Tóm tắt并入开头那mục system(属背景Thiết lập,合法地待在开头);
- *  - 状态快照不独立成 system,而是**拼进对话消息正文**(放在 cut 点前一mục之后、洞楼之前),
+ * 故对齐 Horae 的形态:**开头唯一一条 system + 中间纯 user/assistant 对话 + 结尾一条 user**。
+ *  - 历史剧情摘要并入开头那条 system(属背景设定,合法地待在开头);
+ *  - 状态快照不独立成 system,而是**拼进对话消息正文**(放在 cut 点前一条之后、洞楼之前),
  *    保持中间无 system,从而兼容「system 只能在开头」的渠道。
  */
 function buildMessages(chat: STMessage[]): ChatMsg[] {
   const windowStart = resolveKeepStart(chat);
   const cut = findSnapshotCut(chat, windowStart);
 
-  // 开头唯一 system:系统提示词 +(可选)历史剧情Tóm tắt,合并为一mục,保证 system 只出现在开头
+  // 开头唯一 system:系统提示词 +(可选)历史剧情摘要,合并为一条,保证 system 只出现在开头
   const history = renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, windowStart));
-  let systemContent = history ? `${QUERY_REWRITE_SYSTEM}\n\n[Tóm tắt cốt truyện lịch sử]\n${history}` : QUERY_REWRITE_SYSTEM;
+  let systemContent = history ? `${QUERY_REWRITE_SYSTEM}\n\n[Tóm tắt cốt truyện đã qua]\n${history}` : QUERY_REWRITE_SYSTEM;
   // 启用破限:把破限提示词置顶拼进开头这条唯一 system 的最前面。
   // 不新增一条 system,以守住「system 仅允许出现在数组最开头」的渠道约束——拼进即等于「最开头 + system 身份」。
   // 破限文本取自「自定义提示词 · 破限」,留空则回退内置默认(与摘要/总结两端同口径,见 engine.ts)。
@@ -123,19 +123,19 @@ function buildMessages(chat: STMessage[]): ChatMsg[] {
   const snapshot = buildStateSnapshot(chat, cut);
   if (snapshot) {
     if (!convo.length) {
-      // 窗口无可用对话消息 → 兜底放一mục user 承载(仍非 system)
+      // 窗口无可用对话消息 → 兜底放一条 user 承载(仍非 system)
       messages.push({ role: 'user', content: snapshot });
     } else {
       const cutPos = convo.findIndex(c => c.index >= cut);
       if (cutPos === -1) {
-        // cut 在所有对话之后(窗口全有叶子)→ 拼进最后一mục末尾
+        // cut 在所有对话之后(窗口全有叶子)→ 拼进最后一条末尾
         const last = convo[convo.length - 1];
         last.content = `${last.content}\n\n${snapshot}`;
       } else if (cutPos === 0) {
-        // cut 点即首mục对话(之前无对话可承载)→ 拼进它的前缀
+        // cut 点即首条对话(之前无对话可承载)→ 拼进它的前缀
         convo[0].content = `${snapshot}\n\n${convo[0].content}`;
       } else {
-        // 拼进 cut 点前一mục对话的末尾(连续叶子前缀末尾之后、洞楼之前)
+        // 拼进 cut 点前一条对话的末尾(连续叶子前缀末尾之后、洞楼之前)
         const prev = convo[cutPos - 1];
         prev.content = `${prev.content}\n\n${snapshot}`;
       }
@@ -212,13 +212,13 @@ function sanitize(text: string): string {
  */
 export async function rewriteQuery(signal?: AbortSignal): Promise<RewriteResult> {
   const ep = resolveVectorModel('queryRewrite');
-  if (!ep.model) throw new Error('Chưa cấu hình mô hình Viết lại truy vấn');
+  if (!ep.model) throw new Error('Chưa cấu hình mô hình viết lại Query');
   const endpoint = chatCompletionsEndpoint(ep.url);
-  if (!endpoint) throw new Error('Chưa cấu hình địa chỉ Viết lại truy vấn');
+  if (!endpoint) throw new Error('Chưa cấu hình địa chỉ viết lại Query');
 
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
-  if (!chat.length) throw new Error('Không có ngữ cảnh đối thoại để viết lại');
+  if (!chat.length) throw new Error('Không có ngữ cảnh hội thoại để viết lại');
 
   const messages = buildMessages(chat);
 
@@ -239,18 +239,18 @@ export async function rewriteQuery(signal?: AbortSignal): Promise<RewriteResult>
         enable_thinking: false,
       }),
     },
-    { timeoutSec: ep.timeoutSec, retries: ep.retries, label: 'Viết lại truy vấn', externalSignal: signal },
+    { timeoutSec: ep.timeoutSec, retries: ep.retries, label: 'Viết lại Query', externalSignal: signal },
   );
   if (!resp.ok) {
     const t = await resp.text().catch(() => '');
-    throw new Error(`Viết lại truy vấn API ${resp.status}: ${t.slice(0, 200)}`);
+    throw new Error(`API viết lại Query ${resp.status}: ${t.slice(0, 200)}`);
   }
   const json = await resp.json();
   const content = json?.choices?.[0]?.message?.content;
   const raw = typeof content === 'string' ? content : '';
-  if (!raw.trim()) throw new Error('Viết lại truy vấn trả về nội dung trống');
+  if (!raw.trim()) throw new Error('Viết lại Query trả về nội dung rỗng');
 
   const parsed = parseResponse(raw);
-  if (!parsed.queries.length) throw new Error('Viết lại truy vấn không phân tích được bất kỳ query tìm kiếm nào');
+  if (!parsed.queries.length) throw new Error('Viết lại Query không phân tích ra được query tìm kiếm nào');
   return parsed;
 }

@@ -27,8 +27,6 @@ export interface MemItem {
   id: string;
   /** 物品名(同时作为匹配键) */
   name: string;
-  /** Giới tính (tầng hồ sơ; giá trị ngắn như "Nam", "Nữ". Luôn tiêm vào mọi tầng kể cả vắng mặt để tránh AI nhầm giới tính) */
-  gender?: string;
   /** 简述/备注 */
   desc?: string;
   /** 数量;省略表示不计数 */
@@ -49,8 +47,6 @@ export interface MemItem {
 export interface ItemLogEntry {
   /** 物品名 */
   name: string;
-  /** Giới tính (tầng hồ sơ; giá trị ngắn như "Nam", "Nữ". Luôn tiêm vào mọi tầng kể cả vắng mặt để tránh AI nhầm giới tính) */
-  gender?: string;
   /** add=获得/新增,update=数量或描述变更,remove=移除/消耗尽 */
   kind: 'add' | 'update' | 'remove';
   /** 变更前数量(仅在已知且有意义时);qty 不计数的物品省略 */
@@ -141,8 +137,6 @@ export interface MemScene {
   id: string;
   /** 本级地名(路径最后一段原文) */
   name: string;
-  /** Giới tính (tầng hồ sơ; giá trị ngắn như "Nam", "Nữ". Luôn tiêm vào mọi tầng kể cả vắng mặt để tránh AI nhầm giới tính) */
-  gender?: string;
   /** 完整路径原文(由粗到细,如 ["王都","城西区","归雁客栈"]),用于展示与匹配 */
   path: string[];
   /** 父节点 id;根节点为空串 */

@@ -1,5 +1,5 @@
 /**
- * 向量索引编排:把当前聊天的有效叶子同步进后端向量库(该Nhân vật的 chat:<chatId> scope)。
+ * 向量索引编排:把当前聊天的有效叶子同步进后端向量库(该角色的 chat:<chatId> scope)。
  *
  * 流程(增量、幂等):
  *  1. 扫 chat 收集有效叶子 → present = [{leafId, docHash, payloadHash}]。
@@ -7,8 +7,8 @@
  *  3. 摘要变化才重新 embed+upsert；仅全文/时间变化走轻量 payload 更新。
  * 同文本(同 hash)不重复 embed —— 这是「边玩边索引」不卡的关键。
  *
- * 调用时机:叶子生成/编辑/Xóa后(防抖触发,见 schedule)。全程 try/catch 静默,
- * 向量是增强项,失败绝不影响Tóm tắt主流程。
+ * 调用时机:叶子生成/编辑/删除后(防抖触发,见 schedule)。全程 try/catch 静默,
+ * 向量是增强项,失败绝不影响摘要主流程。
  */
 
 import { getContext, type STMessage } from '@/st/context';
@@ -23,7 +23,7 @@ import { embedTexts, encodeFloat32Base64 } from './embed';
 import { currentChatId, currentVectorDb } from './scope';
 import { invalidateRecallCache } from './cache';
 
-/** 轻量稳定 hash(FNV-1a,16 进制);叶子Tóm tắt文本变了 hash 即变,触发重 embed。 */
+/** 轻量稳定 hash(FNV-1a,16 进制);叶子摘要文本变了 hash 即变,触发重 embed。 */
 function docHashOf(text: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
@@ -61,11 +61,11 @@ function leafStoryTime(leaf: LeafExtra): string {
 }
 
 /**
- * 种子叶子的 id 集合(carryover 挂 #0、承载旧对话合并总结的那mục,不索引进向量库)。
- * 识别两mục口径,任一命中即算:
+ * 种子叶子的 id 集合(carryover 挂 #0、承载旧对话合并总结的那条,不索引进向量库)。
+ * 识别两条口径,任一命中即算:
  *  - 新数据:leaf.seed === true(carryover.ts 显式打标)。
  *  - 老数据(标记出现前建的 carryover 聊天):被 id 以 `sum_carry_` 开头的总结节点 childIds 收纳的叶子。
- * 这样已存在的老聊天无需迁移——reconcile 下次对账时会把这mục陈旧索引自动删掉。
+ * 这样已存在的老聊天无需迁移——reconcile 下次对账时会把这条陈旧索引自动删掉。
  */
 function seedLeafIds(): Set<string> {
   const ids = new Set<string>();
@@ -114,9 +114,9 @@ let indexingKey = '';
 let mutationRevision = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-/** 向量记忆是否在当前聊天可索引(总开关开 + 当前Nhân vật未排除 + 向量开关开 + 进入了单Nhân vật聊天)。 */
+/** 向量记忆是否在当前聊天可索引(总开关开 + 当前角色未排除 + 向量开关开 + 进入了单角色聊天)。 */
 export function vectorIndexableHere(): boolean {
-  if (!engineActiveHere()) return false; // 插件总开关关 / 当前Nhân vật被排除 → 不索引
+  if (!engineActiveHere()) return false; // 插件总开关关 / 当前角色被排除 → 不索引
   if (!apiSettings.vector.enabled) return false;
   return !!currentVectorDb() && !!currentChatId();
 }
@@ -174,7 +174,7 @@ export async function syncVectorIndex(signal?: AbortSignal): Promise<VectorSyncR
         // 索引运行期间又发生编辑时，再扫一轮，避免 single-flight 吞掉新变化。
       } while (passRevision !== mutationRevision);
     } catch (e) {
-      console.warn('[Vectơ Bách Bảo Thư] Đồng bộ chỉ mục thất bại (không ảnh hưởng tóm tắt):', e);
+      console.warn('[Vectơ Bách Bảo Thư] Đồng bộ chỉ mục thất bại (không ảnh hưởng tới tóm tắt):', e);
     }
     return total;
   };
@@ -187,7 +187,7 @@ export async function syncVectorIndex(signal?: AbortSignal): Promise<VectorSyncR
   return indexingPromise;
 }
 
-/** embed 一批叶子并 upsert 到指定 scope;返回实际写入mục数。embedTexts 内部按 64 分批。 */
+/** embed 一批叶子并 upsert 到指定 scope;返回实际写入条数。embedTexts 内部按 64 分批。 */
 async function embedAndUpsert(database: string, scope: string, todo: LeafForIndex[], signal?: AbortSignal): Promise<number> {
   if (!todo.length) return 0;
   const vectors = await embedTexts(todo.map(l => l.document), signal);
@@ -233,7 +233,7 @@ export async function ensureRecallIndex(signal?: AbortSignal): Promise<void> {
 
 /**
  * 清空当前聊天的向量索引(只清 chat:<chatId> scope,不动继承的 bundle 快照)。
- * 用于「索引脏了/想重来」:清空后可用「重建」从头索引。返回Xóamục数。
+ * 用于「索引脏了/想重来」:清空后可用「重建」从头索引。返回删除条数。
  * 不走 vectorIndexableHere 闸门(用户手动操作,即便向量开关临时关也应允许清理),
  * 但仍需当前库+聊天 id 才有目标 scope。
  */

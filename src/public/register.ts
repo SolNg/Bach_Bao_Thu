@@ -266,7 +266,7 @@ async function registerSlashCommand(): Promise<boolean> {
         }),
         named({
           name: 'before',
-          description: 'Tầng kết thúc của lịch sử cốt truyện, không bao gồm tầng đó',
+          description: 'Tầng kết thúc của cốt truyện đã qua, không tính tầng đó',
           typeList: [ARGUMENT_TYPE.NUMBER],
         }),
         named({
@@ -343,7 +343,7 @@ async function registerMacros(): Promise<{ macros: boolean; parameterized: boole
         defaultValue: 'after',
         type: 'string',
         sampleValue: 'after',
-        description: 'before không gồm tầng mục tiêu, after bao gồm tầng mục tiêu.',
+        description: 'before không tính tầng mục tiêu, after có tính tầng mục tiêu.',
       };
       const definitions: Array<[string, Record<string, unknown>]> = [
         ['bbsVars', {
@@ -371,16 +371,16 @@ async function registerMacros(): Promise<{ macros: boolean; parameterized: boole
             optional: true,
             type: 'integer',
             sampleValue: '42',
-            description: 'Chỉ trả về lịch sử cốt truyện có mesid nhỏ hơn giá trị này.',
+            description: 'Chỉ trả về phần cốt truyện có mesid nhỏ hơn giá trị này.',
           }],
-          description: 'Trả về văn bản lịch sử cốt truyện đã nén kèm thời gian tương đối của Bách Bảo Thư.',
+          description: 'Trả về văn bản cốt truyện đã nén kèm thời gian tương đối của Bách Bảo Thư.',
           exampleUsage: ['{{bbsHistory}}', '{{bbsHistory::42}}'],
           handler: ({ unnamedArgs: [before] }: { unnamedArgs: string[] }) =>
             macroSafe(() => getHistory({ before: numericArg(before, 'before') }).relativeText),
         }],
         ['bbsInjectedHistory', {
           category: categoryChat,
-          description: 'Trả về văn bản lịch sử cốt truyện giống với cách tiêm ký ức thông thường, đã bỏ qua cửa sổ trượt.',
+          description: 'Trả về văn bản cốt truyện giống hệt phần ký ức chèn thông thường, đã bỏ qua cửa sổ trượt.',
           exampleUsage: ['{{bbsInjectedHistory}}'],
           handler: () => macroSafe(() => getInjectedHistory().relativeText),
         }],
@@ -431,8 +431,8 @@ async function registerMacros(): Promise<{ macros: boolean; parameterized: boole
       ['bbsVars', () => macroSafe(() => getSnapshot().vars), 'Trả về JSON biến số tùy chỉnh hiện tại của Bách Bảo Thư.'],
       ['bbsState', () => macroSafe(() => getSnapshot().state), 'Trả về JSON trạng thái hiện tại của Bách Bảo Thư.'],
       ['bbsSnapshot', () => macroSafe(() => getSnapshot()), 'Trả về JSON ảnh chụp trạng thái đầy đủ hiện tại của Bách Bảo Thư.'],
-      ['bbsHistory', () => macroSafe(() => getHistory().relativeText), 'Trả về văn bản lịch sử cốt truyện đã nén kèm thời gian tương đối của Bách Bảo Thư.'],
-      ['bbsInjectedHistory', () => macroSafe(() => getInjectedHistory().relativeText), 'Trả về văn bản lịch sử cốt truyện giống với cách tiêm ký ức thông thường, đã bỏ qua cửa sổ trượt.'],
+      ['bbsHistory', () => macroSafe(() => getHistory().relativeText), 'Trả về văn bản cốt truyện đã nén kèm thời gian tương đối của Bách Bảo Thư.'],
+      ['bbsInjectedHistory', () => macroSafe(() => getInjectedHistory().relativeText), 'Trả về văn bản cốt truyện giống hệt phần ký ức chèn thông thường, đã bỏ qua cửa sổ trượt.'],
     ];
     for (const [name, handler, description] of stableMacros) {
       legacyModule.MacrosParser.registerMacro(name, handler, description);

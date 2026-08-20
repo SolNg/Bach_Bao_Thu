@@ -70,7 +70,7 @@ export function fmtNpcSummaryList(npcs: NpcSummaryView[]): string {
       const tail: string[] = [];
       if (oneLine(n.title)) tail.push(oneLine(n.title));
       if (oneLine(n.relation)) tail.push(`Với nhân vật chính: ${oneLine(n.relation)}`);
-      if (oneLine(n.ties)) tail.push(`Quan hệ khác: ${oneLine(n.ties)}`);
+      if (oneLine(n.ties)) tail.push(`Quan hệ với người khác: ${oneLine(n.ties)}`);
       const title = tail.length ? ` —— ${tail.join(';')}` : '';
       const state: string[] = [];
       if (oneLine(n.outfit)) state.push(`Trang phục: ${oneLine(n.outfit)}`);
