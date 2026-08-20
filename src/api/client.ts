@@ -10,28 +10,79 @@ import type { ApiChannel } from './settings';
  */
 
 const GENERATE_URL = '/api/backends/chat-completions/generate';
+const DEFAULT_TIMEOUT_SEC = 180;
 
 export interface ChatMsg {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
-export class ApiError extends Error { }
-
-/** 规范化 base url:确保以 /v1 结尾(多数 OpenAI 兼容服务需要) */
-function normalizeUrl(url: string): string {
-  let u = url.trim().replace(/\/+$/, '');
-  if (!u) return u;
-  if (!/\/v\d+$/.test(u) && !/\/chat\/completions$/.test(u)) {
-    u += '/v1';
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = 'ApiError';
   }
-  // 端点期望 base(不含 /chat/completions),去掉它
-  u = u.replace(/\/chat\/completions$/, '');
+}
+
+/**
+ * 规范化 OpenAI 兼容 base url:
+ * - 用户填完整 /chat/completions 时只去掉端点后缀;
+ * - 纯域名自动补 /v1;
+ * - 已带路径的地址原样保留,避免破坏 /v2/coding 等自定义路由。
+ */
+function normalizeUrl(url: string): string {
+  const u = url.trim().replace(/\/+$/, '');
+  if (!u) return u;
+  if (/\/chat\/completions$/i.test(u)) return u.replace(/\/chat\/completions$/i, '');
+  if (/^https?:\/\/[^/?#]+$/i.test(u)) return `${u}/v1`;
   return u;
+}
+
+/** 测试渠道时备用的 /v1 形式。只在首个地址明确返回 404/405 时才会尝试。 */
+function alternateUrl(url: string): string {
+  return /\/v1$/i.test(url) ? url.replace(/\/v1$/i, '') : `${url}/v1`;
 }
 
 export interface RequestOptions {
   signal?: AbortSignal;
+}
+
+function validTimeoutSec(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : DEFAULT_TIMEOUT_SEC;
+}
+
+/**
+ * 给完整请求生命周期套超时:不仅覆盖 fetch 建连,也覆盖非流式 JSON 读取和流式 SSE 读取。
+ * 外部 signal 仍可提前取消;只有本定时器触发时才转换成明确的超时报错。
+ */
+async function withTimeout<T>(
+  timeoutSec: number,
+  externalSignal: AbortSignal | undefined,
+  label: string,
+  task: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => ctrl.abort();
+  if (externalSignal?.aborted) onExternalAbort();
+  else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, Math.max(1000, timeoutSec * 1000));
+
+  try {
+    return await task(ctrl.signal);
+  } catch (e) {
+    if (timedOut) throw new ApiError(`${label} quá thời gian (>${timeoutSec} giây)`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 /**
@@ -40,6 +91,15 @@ export interface RequestOptions {
 export async function requestCompletion(
   channel: ApiChannel,
   messages: ChatMsg[],
+  opts: RequestOptions = {},
+): Promise<string> {
+  return requestCompletionAtUrl(channel, messages, normalizeUrl(channel.url), opts);
+}
+
+async function requestCompletionAtUrl(
+  channel: ApiChannel,
+  messages: ChatMsg[],
+  reverseProxy: string,
   opts: RequestOptions = {},
 ): Promise<string> {
   const ctx = getContext();
@@ -56,7 +116,7 @@ export async function requestCompletion(
       : messages;
   const body: Record<string, unknown> = {
     chat_completion_source: 'openai',
-    reverse_proxy: normalizeUrl(channel.url),
+    reverse_proxy: reverseProxy,
     proxy_password: channel.key || '',
     model: channel.model,
     messages: outMessages,
@@ -76,33 +136,36 @@ export async function requestCompletion(
     if (key) delete body[key];
   }
 
-  const resp = await fetch(GENERATE_URL, {
-    method: 'POST',
-    headers: ctx.getRequestHeaders(),
-    body: JSON.stringify(body),
-    signal: opts.signal,
-  });
+  const timeoutSec = validTimeoutSec(channel.timeoutSec);
+  return withTimeout(timeoutSec, opts.signal, 'Yêu cầu API phụ', async signal => {
+    const resp = await fetch(GENERATE_URL, {
+      method: 'POST',
+      headers: ctx.getRequestHeaders(),
+      body: JSON.stringify(body),
+      signal,
+    });
 
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new ApiError(`Yêu cầu API phụ thất bại (${resp.status}): ${text.slice(0, 300)}`);
-  }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new ApiError(`API phụ yêu cầu thất bại (${resp.status}): ${text.slice(0, 300)}`, resp.status);
+    }
 
-  // 流式:按 SSE 增量拼接;非流式:直接解析 JSON。
-  if (stream) {
-    const content = await readSseContent(resp);
+    // 流式:按 SSE 增量拼接;非流式:直接解析 JSON。
+    if (stream) {
+      const content = await readSseContent(resp);
+      if (!content) throw new ApiError('API phụ trả về nội dung trống');
+      return content;
+    }
+
+    const data = await resp.json();
+    if (data?.error) {
+      throw new ApiError(data.error.message || 'API phụ trả về lỗi');
+    }
+
+    const content = extractContent(data);
     if (!content) throw new ApiError('API phụ trả về nội dung trống');
     return content;
-  }
-
-  const data = await resp.json();
-  if (data?.error) {
-    throw new ApiError(data.error.message || 'API phụ trả về lỗi');
-  }
-
-  const content = extractContent(data);
-  if (!content) throw new ApiError('API phụ trả về nội dung trống');
-  return content;
+  });
 }
 
 /**
@@ -185,11 +248,43 @@ export async function requestViaMainApi(messages: ChatMsg[], _opts: RequestOptio
 
 /** 连通性测试:发一mục极短请求 */
 export async function testChannel(channel: ApiChannel): Promise<{ ok: boolean; message: string }> {
+  const primaryUrl = normalizeUrl(channel.url);
   try {
-    const reply = await requestCompletion(channel, [{ role: 'user', content: 'Chỉ cần trả lời 2 ký tự "ok" là được.' }]);
-    return { ok: true, message: `Kết nối bình thường, trả về:${reply.slice(0, 40)}` };
+    const reply = await requestCompletionAtUrl(
+      channel,
+      [{ role: 'user', content: 'Chỉ cần trả lời 2 ký tự "ok" là được.' }],
+      primaryUrl,
+    );
+    const changed = channel.url.trim().replace(/\/+$/, '') !== primaryUrl;
+    if (changed) channel.url = primaryUrl;
+    return {
+      ok: true,
+      message: `Kết nối bình thường${changed ? `, đã dùng: ${primaryUrl}` : ''}, trả về: ${reply.slice(0, 40)}`,
+    };
   } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+    if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) };
+    }
+
+    const fallbackUrl = alternateUrl(primaryUrl);
+    if (!fallbackUrl || fallbackUrl === primaryUrl) {
+      return { ok: false, message: e.message };
+    }
+    try {
+      const reply = await requestCompletionAtUrl(
+        channel,
+        [{ role: 'user', content: 'Chỉ cần trả lời hai ký tự "ok".' }],
+        fallbackUrl,
+      );
+      channel.url = fallbackUrl;
+      return {
+        ok: true,
+        message: `Kết nối bình thường, đã tự động chuyển sang: ${fallbackUrl}, trả về: ${reply.slice(0, 40)}`,
+      };
+    } catch {
+      // 备用地址也失败时保留首个错误,避免把模型名等真实问题掩盖成路径错误。
+      return { ok: false, message: e.message };
+    }
   }
 }
 
@@ -199,7 +294,9 @@ const STATUS_URL = '/api/backends/chat-completions/status';
  * 拉取渠道可用的模型列表(走 ST 的 /status 代理,标准 /v1/models)。
  * 只需 url + key,不需要先填 model。
  */
-export async function fetchModels(channel: Pick<ApiChannel, 'url' | 'key'>): Promise<string[]> {
+export async function fetchModels(
+  channel: Pick<ApiChannel, 'url' | 'key'> & Partial<Pick<ApiChannel, 'timeoutSec'>>,
+): Promise<string[]> {
   const ctx = getContext();
   if (!ctx) throw new ApiError('Ngữ cảnh SillyTavern không khả dụng');
   if (!channel.url) throw new ApiError('Vui lòng điền địa chỉ API trước');
@@ -210,26 +307,30 @@ export async function fetchModels(channel: Pick<ApiChannel, 'url' | 'key'>): Pro
     proxy_password: channel.key || '',
   };
 
-  const resp = await fetch(STATUS_URL, {
-    method: 'POST',
-    headers: ctx.getRequestHeaders(),
-    body: JSON.stringify(body),
+  const timeoutSec = validTimeoutSec(channel.timeoutSec);
+  return withTimeout(timeoutSec, undefined, 'Tải danh sách mô hình', async signal => {
+    const resp = await fetch(STATUS_URL, {
+      method: 'POST',
+      headers: ctx.getRequestHeaders(),
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new ApiError(`Tải danh sách mô hình thất bại (${resp.status}): ${text.slice(0, 200)}`);
+    }
+
+    const data = await resp.json();
+    if (data?.error && !Array.isArray(data?.data)) {
+      throw new ApiError(data?.message || 'Tải danh sách mô hình thất bại');
+    }
+
+    const list: unknown = data?.data ?? data?.models ?? [];
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((m: any) => (typeof m === 'string' ? m : m?.id))
+      .filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)
+      .sort();
   });
-
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new ApiError(`Tải danh sách mô hình thất bại (${resp.status}): ${text.slice(0, 200)}`);
-  }
-
-  const data = await resp.json();
-  if (data?.error && !Array.isArray(data?.data)) {
-    throw new ApiError(data?.message || 'Tải danh sách mô hình thất bại');
-  }
-
-  const list: unknown = data?.data ?? data?.models ?? [];
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((m: any) => (typeof m === 'string' ? m : m?.id))
-    .filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)
-    .sort();
 }

@@ -7,7 +7,7 @@
  *  - 状态一律走 deriveMemory(不假设 getLatestState 干净);
  *  - 状态快照精确放置:从窗口起点扫到第一个「无有效叶子」的楼停下,
  *    快照 = deriveMemory(chat, 洞楼index),插在「连续叶子前缀末尾」之后、洞楼之前;
- *  - 快照只含**滚出窗口的 items/plans**(时间/地点/在场已在全文里,不重复)。
+ *  - 快照只含**滚出窗口的主角档案/items/plans**(时间/地点/在场已在全文里,不重复)。
  *
  * 产出多mục query,各自 embed → 后端 vec/search 多路检索 + RRF 融合;INTENT 兼作 rerank 的 query。
  * 任何失败都抛错,由召回侧 catch 后降级为「最近上下文当单 query」。
@@ -15,11 +15,11 @@
 
 import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
-import { resolveVectorModel } from '@/api/settings';
+import { apiSettings, resolveVectorModel } from '@/api/settings';
 import { deriveMemory, getLeaf, leafValid } from '../apply';
 import { resolveKeepStart } from '../engine';
 import { renderHistoryNodes, selectHistoryNodesBefore } from '../inject';
-import { fmtItems, fmtNpcs, fmtPlans, QUERY_REWRITE_SYSTEM, QUERY_REWRITE_TAIL } from '../prompts';
+import { fmtItems, fmtNpcs, fmtPlans, fmtProtagonist, JAILBREAK_PROMPT, QUERY_REWRITE_SYSTEM, QUERY_REWRITE_TAIL } from '../prompts';
 import { memory } from '../store';
 import { cleanBody } from '../timeTag';
 import { fetchWithTimeoutRetry } from './embed';
@@ -53,6 +53,9 @@ function cleanFloor(m: STMessage): string {
 function buildStateSnapshot(chat: STMessage[], upTo: number): string {
   const st = deriveMemory(chat, upTo);
   const lines: string[] = [];
+  if (Object.values(st.protagonist).some(Boolean)) {
+    lines.push(`Hồ sơ nhân vật chính hiện tại:\n${fmtProtagonist(st.protagonist)}`);
+  }
   if (st.items.length) {
     lines.push(`Danh sách vật phẩm:\n${fmtItems(st.items.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })))}`);
   }
@@ -64,7 +67,7 @@ function buildStateSnapshot(chat: STMessage[], upTo: number): string {
     lines.push(`Kế hoạch/Huyền niệm chưa giải quyết:\n${fmtPlans(openPlans.map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime })))}`);
   }
   if (!lines.length) return '';
-  return `[Ảnh chụp trạng thái: Dưới đây là các vật phẩm, NPC và kế hoạch chưa giải quyết đã cuộn khỏi cửa sổ gần nhất nhưng vẫn còn hiệu lực, dùng để bạn phân tích các chỉ định mơ hồ]\n${lines.join('\n')}`;
+  return `[Ảnh chụp trạng thái: dưới đây là hồ sơ nhân vật chính, vật phẩm, NPC và kế hoạch chưa kết thúc đã trôi khỏi cửa sổ gần nhất nhưng vẫn còn hiệu lực, để bạn phân tích các chỉ định mơ hồ]\n${lines.join('\n')}`;
 }
 
 /**
@@ -73,6 +76,7 @@ function buildStateSnapshot(chat: STMessage[], upTo: number): string {
  */
 function findSnapshotCut(chat: STMessage[], windowStart: number): number {
   for (let i = windowStart; i < chat.length; i++) {
+    if (chat[i]?.extra?.bbs_omit) continue;
     if (!leafValid(chat[i])) return i;
   }
   return chat.length;
@@ -93,7 +97,14 @@ function buildMessages(chat: STMessage[]): ChatMsg[] {
 
   // 开头唯一 system:系统提示词 +(可选)历史剧情Tóm tắt,合并为一mục,保证 system 只出现在开头
   const history = renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, windowStart));
-  const systemContent = history ? `${QUERY_REWRITE_SYSTEM}\n\n[Tóm tắt cốt truyện lịch sử]\n${history}` : QUERY_REWRITE_SYSTEM;
+  let systemContent = history ? `${QUERY_REWRITE_SYSTEM}\n\n[Tóm tắt cốt truyện lịch sử]\n${history}` : QUERY_REWRITE_SYSTEM;
+  // 启用破限:把破限提示词置顶拼进开头这条唯一 system 的最前面。
+  // 不新增一条 system,以守住「system 仅允许出现在数组最开头」的渠道约束——拼进即等于「最开头 + system 身份」。
+  // 破限文本取自「自定义提示词 · 破限」,留空则回退内置默认(与摘要/总结两端同口径,见 engine.ts)。
+  if (apiSettings.vector.queryRewriteJailbreak) {
+    const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
+    if (jb) systemContent = `${jb}\n\n${systemContent}`;
+  }
   const messages: ChatMsg[] = [{ role: 'system', content: systemContent }];
 
   // 平铺窗口对话(纯 user/assistant),记录原 msgIndex 以定位快照插入点
@@ -101,6 +112,7 @@ function buildMessages(chat: STMessage[]): ChatMsg[] {
   for (let i = windowStart; i < chat.length; i++) {
     const m = chat[i];
     if (!m) continue;
+    if (m.extra?.bbs_omit) continue;
     if (m.is_system && m.extra?.type) continue; // 原生系统楼跳过
     const text = cleanFloor(m);
     if (!text) continue;
@@ -222,7 +234,7 @@ export async function rewriteQuery(signal?: AbortSignal): Promise<RewriteResult>
         // 国产模型(Qwen3/GLM 等)默认开思维链会先吐 <think> 推理,冲乱 INTENT/Q 行格式导致解析失败。
         temperature: 0.1,
         top_p: 0.8,
-        max_tokens: 8192,
+        max_tokens: apiSettings.vector.queryRewriteMaxTokens,
         stream: false,
         enable_thinking: false,
       }),

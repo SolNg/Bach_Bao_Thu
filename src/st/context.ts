@@ -14,11 +14,12 @@ export interface STMessage {
   send_date?: string;
   /** 当前显示的 swipe 页码(多页 AI 回复时)。单页/无 swipe 时可能为 undefined,按 0 处理 */
   swipe_id?: number;
-  /** 消息私有数据。柏宝书在这里存 bbs_hidden(隐藏标记)、bbs_leaf(叶子摘要)、bbs_omit(番外楼,引擎彻底忽略) */
+  /** 消息私有数据。柏宝书在这里存隐藏、叶子摘要、番外与内部提示楼标记。 */
   extra?: Record<string, unknown> & {
     bbs_leaf?: import('@/memory/types').LeafExtra;
     bbs_hidden?: boolean;
     bbs_omit?: boolean;
+    bbs_internal_notice?: 'backlog';
   };
 }
 
@@ -167,6 +168,38 @@ export function getContext(): STContext | null {
 }
 
 /**
+ * 把文本追加到 ST 主输入框，不触发发送。
+ * 派发 input 事件以同步 ST 的输入框高度、发送按钮和草稿相关状态。
+ */
+export function appendChatInput(text: string): boolean {
+  try {
+    const value = text.trim();
+    const textarea = document.querySelector<HTMLTextAreaElement>('#send_textarea');
+    if (!value || !textarea) return false;
+
+    const existing = textarea.value;
+    const separator = !existing
+      ? ''
+      : existing.endsWith('\n\n')
+        ? ''
+        : existing.endsWith('\n')
+          ? '\n'
+          : '\n\n';
+    textarea.value = `${existing}${separator}${value}`;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 更新消息正文时同步当前 swipe。
  *
  * ST 的保存格式里 `mes` 和 `swipes[swipe_id]` 都会存在；只改 `mes` 会造成当前页
@@ -197,7 +230,7 @@ export async function getDoNewChat(): Promise<((opts?: { deleteCurrentChat?: boo
   }
 }
 
-/** 一条已激活的世界书条目(checkWorldInfo 返回的条目对象;只取过滤/拼接用到的字段)。 */
+/** 一条已激活的世界书条目(checkWorldInfo 返回的条目对象;只取过滤/排序/拼接用到的字段)。 */
 export interface WorldInfoEntry {
   /** 所属世界书文件名(整本排除按它匹配) */
   world?: string;
@@ -205,6 +238,12 @@ export interface WorldInfoEntry {
   comment?: string;
   /** 条目正文 */
   content?: string;
+  /** 插入顺序(Order)。ST 拼提示词时同位置条目按它升序排列;缺省视为 100(ST 新建条目默认值) */
+  order?: number;
+  /** 插入位置:0 角色前 / 1 角色后 / 2 作者注前 / 3 作者注后 / 4 @深度 / 5 EM上 / 6 EM下 / 7 出口;缺省视为 0 */
+  position?: number;
+  /** @深度条目的深度值(仅 position=4 时参与排序;ST 默认 4) */
+  depth?: number;
   [k: string]: unknown;
 }
 

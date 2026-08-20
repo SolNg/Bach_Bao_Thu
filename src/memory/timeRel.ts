@@ -31,6 +31,15 @@ interface StoryDate {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
+/**
+ * 带「年月日」单位的日期字段之间允许出现的装饰分隔符。
+ *
+ * AI 常把纪年写成「元会历·3728年·2月1日」或「2024年／9月／30日」。
+ * 这里只允许空白和常见点号、斜线、逗号、横线，且必须位于明确的 年→月 / 月→日
+ * 单位边界，不做全局替换，避免误伤历法前缀和架空月名。
+ */
+const DATE_FIELD_SEPARATOR = '[\\s·・•‧∙⋅.．。﹒/／,，、_\\-—–－]*';
+
 /** 把全角/中文句点等日期分隔符规范成 /,便于后续正则统一处理 */
 function normalizeNumericDateSeparators(dateStr: string): string {
   if (!dateStr) return dateStr;
@@ -47,8 +56,10 @@ function looksLikeStructuredNumericDate(dateStr: string): boolean {
   if (!dateStr) return false;
   return (
     /^(?:\d{4,}[/.\-．。﹒]\d{1,2}[/.\-．。﹒]\d{1,2}|\d{1,2}[/.\-．。﹒]\d{1,2})(?=$|\s)/.test(dateStr) ||
-    /^\d+\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日?(?=$|\s)/.test(dateStr) ||
-    /^\d{1,2}\s*月\s*\d{1,2}\s*日?(?=$|\s)/.test(dateStr)
+    new RegExp(
+      `^\\d+\\s*年${DATE_FIELD_SEPARATOR}\\d{1,2}\\s*月${DATE_FIELD_SEPARATOR}\\d{1,2}\\s*日?(?=$|\\s)`,
+    ).test(dateStr) ||
+    new RegExp(`^\\d{1,2}\\s*月${DATE_FIELD_SEPARATOR}\\d{1,2}\\s*日?(?=$|\\s)`).test(dateStr)
   );
 }
 
@@ -144,7 +155,9 @@ export function parseStoryDate(dateStr: string): StoryDate | null {
   const DAY = `(?:初)?${NUM}`;
 
   // 标准:X年M月D日(年/月/日均可中文,带可选历法前缀,如「元持十二年八月二十一日」「永和十五年八月初七」)
-  const yearCn = s.match(new RegExp(`(${NUM})年\\s*(${NUM})月\\s*(${DAY})日?`));
+  const yearCn = s.match(
+    new RegExp(`(${NUM})\\s*年${DATE_FIELD_SEPARATOR}(${NUM})\\s*月${DATE_FIELD_SEPARATOR}(${DAY})\\s*日?`),
+  );
   if (yearCn) {
     const year = cnNumToInt(yearCn[1]);
     const month = cnNumToInt(yearCn[2]);
@@ -156,8 +169,13 @@ export function parseStoryDate(dateStr: string): StoryDate | null {
     }
   }
 
+  // 明确写了年份却没能完整解析时，禁止继续降级成无年份的 M月D日。
+  // 否则「3727年★9月30日」会静默丢掉 3727，再与另一个无年份日期按同一年比较，
+  // 跨年方向就可能完全颠倒。此处宁可不标相对时间，也不基于残缺日期猜算。
+  if (new RegExp(`(?:${NUM})\\s*年`).test(s)) return null;
+
   // 标准:M月D日(月/日可中文,日可带「初」)
-  const cn = s.match(new RegExp(`(${NUM})月\\s*(${DAY})日?`));
+  const cn = s.match(new RegExp(`(${NUM})\\s*月${DATE_FIELD_SEPARATOR}(${DAY})\\s*日?`));
   if (cn) {
     const month = cnNumToInt(cn[1]);
     const day = cnNumToInt(cn[2]);
@@ -353,4 +371,53 @@ export function relativeTimeLabel(eventTime?: string, nowTime?: string): string 
   const remainMonths = Math.round((abs % 365) / 30);
   if (remainMonths > 0 && years < 5) return `${years} năm ${remainMonths} tháng sau`;
   return `${years} năm sau`;
+}
+
+/* ============ 年龄推算(锚点制) ============ */
+
+/**
+ * 从年龄原文解析出可推算的数字(全串匹配,防「二十出头」「25%」误判)。
+ * 允许「约」前缀与「岁」后缀;其余写法(二十出头/年近三十…)视为模糊值,返回 null。
+ */
+function parseAgeNumber(raw: string): number | null {
+  const m = raw.trim().match(new RegExp(`^(?:约|大约|khoảng)?\\s*(\\d{1,3}|${CN_NUM_CLASS}+)\\s*(?:岁|tuổi)?$`, 'i'));
+  if (!m) return null;
+  const n = cnNumToInt(m[1]);
+  return n != null && n > 0 && n < 1000 ? n : null;
+}
+
+/** 锚点时间的简短标注:能解析出年份 → 「(前缀)X年」;否则剥掉时刻后的原文;再不行空串。 */
+function anchorLabel(ageTime: string): string {
+  const d = parseStoryDate(ageTime);
+  if (d?.type === 'standard' && d.year != null) return `${d.calendarPrefix ? `${d.calendarPrefix} ` : ''}năm ${d.year}`;
+  return ageTime.trim();
+}
+
+/**
+ * 按「年龄锚点」推算当前显示年龄。年龄不是状态而是时间的函数:
+ * 存储永远是「记录时的原文 + 锚点时间」,显示时相对当前故事时间推算,
+ * 时间跳跃自动长岁,AI 忘不忘更新都不影响正确性。
+ *  - 锚点到现在不足一年(或缺锚点/缺当前时间)→ 原样返回原文。
+ *  - 跨了 N 年且原文是可解析数字 → 「约(N+原值)岁(锚点年时原值岁)」——不知生日,±1 岁误差,「约」是诚实的。
+ *  - 模糊年龄(二十出头)/ 架空历算不出 / 时间倒流 → 原文 + 锚点括注,把推算留给读者/主模型。
+ * 沿用「宁可不标,绝不标错」底线。age 空 → 空串。
+ */
+export function ageDisplay(age?: string, ageTime?: string, now?: string): string {
+  const raw = age?.trim();
+  if (!raw) return '';
+  const anchor = ageTime?.trim();
+  const cur = now?.trim();
+  if (!anchor || !cur) return raw;
+
+  const days = calculateRelativeDays(anchor, cur);
+  const num = parseAgeNumber(raw);
+  if (days != null && days >= 0 && days < 365) return raw; // 不足一年:原样
+  if (days != null && days >= 365 && num != null) {
+    const est = num + Math.floor(days / 365);
+    const label = anchorLabel(anchor);
+    return label ? `khoảng ${est} tuổi (${label} là ${num} tuổi)` : `khoảng ${est} tuổi`;
+  }
+  // 算不出(架空跨月/时间倒流/模糊年龄跨年):原文 + 锚点括注,不猜
+  const label = anchorLabel(anchor);
+  return label ? `${raw} (lúc ${label})` : raw;
 }

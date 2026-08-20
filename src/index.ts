@@ -11,7 +11,9 @@ import { injectMenuButton } from '@/menu';
 import { syncTopBarButton } from '@/topbar';
 import { syncQuickReplyButton } from '@/quickReply';
 import { bindFloorPanel } from '@/floorPanel';
+import { registerPublicInterface } from '@/public/register';
 import { ui } from '@/state/ui';
+import { guardEditableArrowKeys } from '@/st/keyboard';
 import { versionedAssetUrl } from '@/version';
 import { watch } from 'vue';
 // 这两行让 Vite 把全局样式打进 dist/index.css(随后注入 shadow root)
@@ -85,6 +87,7 @@ function mount() {
 
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
   shadow.textContent = '';
+  guardEditableArrowKeys(shadow);
 
   // 把我们构建出的 dist/index.css 以 <link> 注入 shadow root——
   // 这样样式只在这棵 shadow 树内生效,ST 全局样式进不来,我们的也出不去。
@@ -130,6 +133,8 @@ function bindMemoryWhenReady(attempt = 0) {
       // Cài đặt先 hydrate:从 extension_settings 载入(或从旧 localStorage 迁移),之后才跨设备同步
       hydrateSettings();
       bindChatLifecycle();
+      // 公共读取接口不依赖记忆引擎开关；聊天载入后立即暴露，供其它插件/脚本读取。
+      void registerPublicInterface();
       bindEngine();
       // 时间标签:按开关注册/移除 ST 隐藏正则(幂等;开关变化的后续同步在 bindEngine 的 watch 里)
       syncTimeTagRegex();

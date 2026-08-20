@@ -4,7 +4,7 @@
  * 存储位置:
  *  - **叶子摘要**:存在 chat 消息对象的 extra.bbs_leaf 上(LeafExtra)。随消息/swipe
  *    由 ST 自动跟随(per-swipe extra)、随 chat 文件持久化。删消息→叶子随之消失;
- *    翻页→该 swipe 的叶子自动换上;regenerate/编辑→正文变 → srcHash 不匹配 → 叶子「陈旧」失效。
+ *    翻页/regenerate→按 swipe 页码切换有效叶子;普通正文编辑不再自动废除摘要。
  *  - **压缩节点**(L1/L2…):存独立森林 chat_metadata.baibai_book.summaries(MemSummary,
  *    level≥1)。它是跨楼聚合、无单一消息可挂,用 childIds 引用下层(L1→叶子id、L2→L1id)。
  *
@@ -171,8 +171,20 @@ export interface MemNpc {
   id: string;
   /** 名字(同时作为匹配键) */
   name: string;
-  /** Giới tính (tầng hồ sơ; giá trị ngắn như "Nam", "Nữ". Luôn tiêm vào mọi tầng kể cả vắng mặt để tránh AI nhầm giới tính) */
+  /** 性别(档案层;短值,如「男」「女」。不受在场判定影响,所有分档都注入,防 AI 搞错性别) */
   gender?: string;
+  /**
+   * 年龄原文(记录时的值,如「25」「二十出头」)。**不随时间自动改写存储**:
+   * 配套 ageTime 锚点,注入/展示时由 ageDisplay 按当前故事时间推算(时间跳跃自动长岁),
+   * AI 忘不忘更新都不影响正确性。正文再次明确年龄(过生日/纠正)时覆盖,锚点随之刷新。
+   */
+  age?: string;
+  /** 年龄锚点:记录 age 时的故事内时间。AI 不填——重放时系统自动盖上该叶子的 timeEnd */
+  ageTime?: string;
+  /** 与主角的关系(覆盖型;引导格式「称谓,一句态度」,称谓在开头供不在场档截取) */
+  relation?: string;
+  /** 与其他角色的重要关系(档案层,高门槛;如「阿黛尔之父;与镇长有旧怨」) */
+  ties?: string;
   /** 身份/职业一句话(不在场时唯一保留的信息) */
   title?: string;
   /** 固定外貌:发色/身材/疤痕等长期不变的体貌(档案层,高门槛,几乎不更新) */
@@ -191,6 +203,28 @@ export interface MemNpc {
   location?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * 用户操控的主角当前档案(派生产物,不持久化)。
+ * 只记录剧情中明确出现、会影响后续续写的客观事实;不从行为推断性格或内心。
+ * 地点与物品已有独立状态,不在这里重复。
+ */
+export interface MemProtagonist {
+  /** 性别/性别表现(正文明确时记录) */
+  gender?: string;
+  /** 年龄原文(与 NPC 同机制:配 ageTime 锚点,展示/注入时按当前故事时间推算) */
+  age?: string;
+  /** 年龄锚点:记录 age 时的故事内时间,重放时系统自动盖 */
+  ageTime?: string;
+  /** 当前身份、职业、种族或公开地位 */
+  identity?: string;
+  /** 当前稳定外貌/身体特征;永久变身、伤疤等变化后覆盖 */
+  appearance?: string;
+  /** 当前着装(覆盖型) */
+  outfit?: string;
+  /** 当前身体状态/健康(覆盖型;恢复正常后清空) */
+  condition?: string;
 }
 
 /**
@@ -296,8 +330,14 @@ export interface MemSummary {
   timeEnd?: string;
   /** 旧字段:生成时的当前时间快照。新数据用 timeStart/timeEnd;保留它做旧数据回退展示 */
   timeLabel?: string;
-  /** 直接收纳的下层节点 id(L1→叶子id,L2+→下层压缩节点id) */
+  /** 直接收纳的下层节点 id(L1→叶子id,L2+→下层压缩节点id);导入历史作为原子节点时为空。 */
   childIds: string[];
+  /** 从插件外部导入的原子历史节点。它没有逐楼叶子,由下面的楼层范围直接代表旧剧情。 */
+  imported?: boolean;
+  /** 导入历史覆盖的起始楼层(当前第一版固定为 0,保留字段供以后扩展分段导入)。 */
+  importedFloorStart?: number;
+  /** 导入历史覆盖的截止楼层(含)。范围内楼层不再重复补摘。 */
+  importedFloorEnd?: number;
 }
 
 /** 覆盖型当前状态 */
@@ -312,6 +352,68 @@ export interface MemState {
    * 可比 location 粗(只指到上级);缺省/找不到时,定位退回按 location 的收紧模糊匹配。
    */
   locationPath?: string[];
+  /** 互动局势卡:当前场面快照。null=无;覆盖语义(整卡替换,不是补丁) */
+  sceneFocus: SceneFocus | null;
+}
+
+/**
+ * 互动局势卡:「眼下正在发生什么」的一张小快照,服务陪伴卡与剧情卡双口径。
+ * 三种 delta 语义:省略字段=不更新;null=明确清空;对象=整卡覆盖。
+ * updatedTime 由代码在重放时盖故事内时间,不由 AI 输出。
+ */
+export interface SceneFocus {
+  /** 当前局面一句话(陪伴卡写互动氛围,剧情卡写处境) */
+  situation: string;
+  /** 当前在场参与者 */
+  participants: string[];
+  /** @deprecated 已废弃(与 situation 重叠,不再提示 AI 输出);仅为兼容旧数据保留,有值时仍注入/展示 */
+  currentFocus?: string;
+  /** 互动张力(高门槛,仅明确且持续的社交张力;可选) */
+  tension?: string;
+  /** 即将发生之事(仅正文明确预告/约定/已启动等待结果;禁预测;可选) */
+  pendingBeat?: string;
+  /** 本快照对应的故事内时间(代码盖章) */
+  updatedTime?: string;
+}
+
+/**
+ * 生活小档案一条:主角的偏好/习惯/近期个人状态(如「不吃香菜」「在赶项目死线」)。
+ * 铁律:只记主角明说过/正文明确揭示的,禁止从行为推断。
+ * 三投放层(注入选择,不动真源):pinned 置顶常驻(≤5) / active 时效内相关才注入 / archive 沉降仅关键词触发。
+ */
+export interface MemLifeDetail {
+  /** 稳定 id:detail:${leafId}#${add序号}(重放幂等、手动 op 可稳定引用) */
+  id: string;
+  /** 细节正文一句话 */
+  text: string;
+  /** 主题标签(1-3 个,触发匹配用,如「饮食」「作息」) */
+  topics: string[];
+  /** 关键词锚点(原文可检索词,如「香菜」「项目」) */
+  anchors: string[];
+  /** 投放层:pinned 手动置顶 / active 默认 / archive 已沉降 */
+  tier: 'pinned' | 'active' | 'archive';
+  /** 时效:故事内到期时间(空=长期稳定) */
+  until?: string;
+  /** 记录时的故事内时间 */
+  createdTime?: string;
+  createdAt: number;
+}
+
+/** AI 侧新增生活细节(tier 由代码定为 active,置顶仅手动) */
+export interface LifeDetailAdd {
+  text: string;
+  topics?: string[];
+  anchors?: string[];
+  until?: string;
+}
+
+/** AI 侧更新生活细节(id 可为短序号 d1/d2,finalize 时翻成稳定 id) */
+export interface LifeDetailUpdate {
+  id: string;
+  text?: string;
+  topics?: string[];
+  anchors?: string[];
+  until?: string;
 }
 
 /**
@@ -323,6 +425,8 @@ export interface BaibaiMemory {
   version: number;
   /** 派生缓存:重放叶子 delta 得到 */
   state: MemState;
+  /** 派生缓存:用户操控主角的当前客观档案 */
+  protagonist: MemProtagonist;
   /** 派生缓存 */
   items: MemItem[];
   /** 派生缓存 */
@@ -333,6 +437,8 @@ export interface BaibaiMemory {
   npcs: MemNpc[];
   /** 派生缓存:近期物品变动日志(重放时产出,只留最近若干条) */
   itemLog: ItemLogEntry[];
+  /** 派生缓存:主角生活小档案(从叶子 delta 重放) */
+  lifeDetails: MemLifeDetail[];
   /** 真源镜像:三层变量定义模板(global/char 来自 settings,chat 来自 chatMetadata) */
   varTemplates: Record<VarTier, VarTemplate>;
   /** 派生缓存:变量当前状态(从合并模板起、fold 各叶子 varOps 得到的 JSON 树) */
@@ -344,9 +450,11 @@ export interface BaibaiMemory {
 export function createEmptyMemory(): BaibaiMemory {
   return {
     version: MEMORY_VERSION,
-    state: { time: '', location: '' },
+    state: { time: '', location: '', sceneFocus: null },
+    protagonist: {},
     items: [],
     plans: [],
+    lifeDetails: [],
     scenes: [],
     npcs: [],
     itemLog: [],
@@ -372,8 +480,16 @@ export interface ItemDelta {
 /** NPC 指令里单个角色的形状(AI / 手动共用) */
 export interface NpcDelta {
   name: string;
-  /** Giới tính (tầng hồ sơ; giá trị ngắn như "Nam", "Nữ". Luôn tiêm vào mọi tầng kể cả vắng mặt để tránh AI nhầm giới tính) */
+  /** 性别(档案层,短值;所有分档都注入) */
   gender?: string;
+  /** 年龄原文(首次明确/被纠正时才写;锚点 ageTime 由重放自动盖,AI 不填) */
+  age?: string;
+  /** 年龄锚点(仅手动 op / carryover 种子会带;AI 输出里没有这个字段) */
+  ageTime?: string;
+  /** 与主角的关系(覆盖型;称谓在开头) */
+  relation?: string;
+  /** 与其他角色的重要关系(档案层,高门槛) */
+  ties?: string;
   /** 身份/职业一句话 */
   title?: string;
   /** 固定外貌:长期不变的体貌(档案层) */
@@ -390,6 +506,22 @@ export interface NpcDelta {
   follow?: boolean;
   /** 定点时的所在地(故事内地名) */
   location?: string;
+}
+
+/**
+ * 主角当前档案的覆盖补丁。
+ * 字段省略=保持不变;空字符串=明确清空旧值(如伤势痊愈、脱下旧着装)。
+ */
+export interface ProtagonistDelta {
+  gender?: string;
+  /** 年龄原文(首次明确/纠正时才写;ageTime 锚点由重放自动盖) */
+  age?: string;
+  /** 年龄锚点(仅手动 op / carryover 会带) */
+  ageTime?: string;
+  identity?: string;
+  appearance?: string;
+  outfit?: string;
+  condition?: string;
 }
 
 /** 场景指令里单个地点的形状(AI / 手动共用) */
@@ -413,6 +545,18 @@ export interface SceneReparent {
   descs?: Record<string, string>;
 }
 
+/**
+ * 手动场景操作的有序日志。
+ *
+ * AI 摘要仍使用 scenes.add/update/reparent 的分桶协议；UI 后续编辑则写进 ops，
+ * 避免多次操作合并到同一叶子后被固定的 add→update→reparent→remove 顺序打乱。
+ */
+export type SceneOp =
+  | { op: 'add'; path: string[]; desc?: string }
+  | { op: 'update'; path: string[]; desc?: string }
+  | { op: 'reparent'; node: string[]; newPath: string[]; descs?: Record<string, string> }
+  | { op: 'remove'; path: string[] };
+
 /** AI 摘要返回的完整 JSON(协议保持不变:AI 只产 add/update/remove/resolve) */
 export interface SummaryDelta {
   /** 本楼层叙事摘要正文 */
@@ -427,6 +571,10 @@ export interface SummaryDelta {
   location?: string;
   /** 覆盖型:当前所在的已记录场景节点完整路径(由粗到细);与 location 同时给,作权威定位 */
   locationPath?: string[];
+  /** 局势卡更新:省略=不动;null=明确清空;对象=整卡覆盖 */
+  sceneFocus?: SceneFocus | null;
+  /** 覆盖型:用户操控主角的当前客观档案变化 */
+  protagonist?: ProtagonistDelta;
   /** 指令型:物品增删改 */
   items?: {
     add?: ItemDelta[];
@@ -460,6 +608,15 @@ export interface SummaryDelta {
     /** 按提示词里展示的短 id(p1/p2…)了结,每项带 outcome/reason 说明怎么了结;裸字符串兼容旧格式 */
     resolve?: PlanResolveItem[];
   };
+  /** 指令型:生活小档案增删改(可选;只记主角明说过/明文揭示的) */
+  lifeDetails?: {
+    add?: LifeDetailAdd[];
+    update?: LifeDetailUpdate[];
+    /** 沉降为仅关键词触发(短序号 d1/d2 或稳定 id) */
+    archive?: string[];
+    /** 删除(短序号 d1/d2 或稳定 id) */
+    remove?: string[];
+  };
   /**
    * 指令型:自定义变量的路径命令数组(仿 MVU)。AI 看当前 JSON 状态 + 说明,产出本楼新事件对应的命令:
    *  - { "op":"set", "path":"好感度", "value":60 }
@@ -481,6 +638,10 @@ export interface StoredDelta {
   location?: string;
   /** 覆盖型:当前所在的已记录场景节点完整路径(由粗到细);权威定位 */
   locationPath?: string[];
+  /** 局势卡更新:省略=不动;null=明确清空;对象=整卡覆盖 */
+  sceneFocus?: SceneFocus | null;
+  /** 覆盖型:用户操控主角的当前客观档案变化 */
+  protagonist?: ProtagonistDelta;
   items?: {
     add?: ItemDelta[];
     update?: ItemDelta[];
@@ -494,6 +655,8 @@ export interface StoredDelta {
     reparent?: SceneReparent[];
     /** 内部/手动:按完整路径移除(连带删其后代) */
     remove?: string[][];
+    /** 内部/手动:严格按用户操作先后重放；旧的分桶字段继续兼容历史聊天。 */
+    ops?: SceneOp[];
   };
   npcs?: {
     add?: NpcDelta[];
@@ -511,5 +674,14 @@ export interface StoredDelta {
     reopen?: string[];
   };
   /** 自定义变量:本楼的路径命令序列(按顺序 fold 到 JSON 状态)。AI 与手动共用。 */
+  lifeDetails?: {
+    add?: LifeDetailAdd[];
+    /** update 带 tier:手动置顶/恢复操作用(AI 不出 tier) */
+    update?: (LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' })[];
+    /** 沉降为仅关键词触发(稳定 id) */
+    archive?: string[];
+    /** 删除(稳定 id) */
+    remove?: string[];
+  };
   varOps?: VarOp[];
 }

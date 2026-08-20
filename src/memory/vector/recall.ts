@@ -26,6 +26,8 @@ import { currentBundleHashes, currentChatId, currentChatScope, currentVectorDb, 
 import { isAiFloor, resolveKeepStart } from '../engine';
 import { cleanBody, compactTimeLabel, latestStoryTime, splitTimeLabel } from '../timeTag';
 import { relativeTimeLabel } from '../timeRel';
+import { normalizeRecallInjectionDepth } from './depth';
+import { RECALL_CACHE_STORAGE_KEY } from './cache';
 import {
   previewOf,
   resetRecallDebug,
@@ -44,7 +46,11 @@ import {
 const RECALL_INJECT_KEY = 'baibai_book_vector_recall';
 const IN_CHAT = 1;
 const ROLE_SYSTEM = 0;
-const RECALL_INJECT_DEPTH = 0; // D0:贴最底(紧邻用户最新输入),让召回的相关回忆离当前语境最近
+
+/** 当前召回注入深度;运行时再归一化,兼容用户正在编辑输入框时产生的临时非法值。 */
+function recallInjectionDepth(): number {
+  return normalizeRecallInjectionDepth(apiSettings.vector.recall.injectionDepth);
+}
 
 /**
  * 命中来源标记:
@@ -64,6 +70,7 @@ function windowLeafIds(chat: STMessage[]): string[] {
   const keepStart = resolveKeepStart(chat);
   const ids: string[] = [];
   for (let i = keepStart; i < chat.length; i++) {
+    if (chat[i]?.extra?.bbs_omit) continue;
     if (leafValid(chat[i])) ids.push(getLeaf(chat[i])!.id);
   }
   return ids;
@@ -122,8 +129,6 @@ interface RecallCache {
 // 跨天/跨标签的残留无副作用:key 已含 chatId+楼层+内容哈希+参数指纹,对不上只会重算,绝不误命中。
 // (不违反「Cài đặt别用 localStorage」那mục——那是Cài đặt要跨设备同步必走服务器;召回缓存是本机临时结果,无需同步。)
 // 失败全静默(隐私模式/配额满):退化为无缓存,绝不影响召回主流程。
-const RECALL_CACHE_STORAGE_KEY = 'bbs_vec_recall_cache';
-
 function loadRecallCache(): RecallCache | null {
   try {
     const raw = localStorage.getItem(RECALL_CACHE_STORAGE_KEY);
@@ -141,7 +146,10 @@ function saveRecallCache(cache: RecallCache): void {
   }
 }
 
-/** 召回参数指纹:覆盖全部影响最终注入文本的档位参数(注入深度是常量,不计)。 */
+/**
+ * 召回参数指纹:覆盖全部影响最终注入文本的档位参数。
+ * 注入深度只改变同一文本的位置,不改变检索结果,故不计入并可直接复用缓存。
+ */
 function recallParamFingerprint(cfg: typeof apiSettings.vector.recall): string {
   return [
     cfg.rerankCandidates,
@@ -176,7 +184,7 @@ function buildRecallCacheKey(chat: STMessage[], cfg: typeof apiSettings.vector.r
   const userText = chat[userIdx]?.mes ?? '';
   let aiText = '';
   for (let i = userIdx - 1; i >= 0; i--) {
-    if (!chat[i]?.is_user) {
+    if (isAiFloor(chat[i])) {
       aiText = chat[i]?.mes ?? '';
       break;
     }
@@ -202,7 +210,7 @@ export function shouldRecallForType(type: string | undefined): boolean {
 
 /** 清空召回注入槽(降级/未命中/切聊天时)。 */
 export function clearRecallInjection(): void {
-  getContext()?.setExtensionPrompt?.(RECALL_INJECT_KEY, '', IN_CHAT, RECALL_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  getContext()?.setExtensionPrompt?.(RECALL_INJECT_KEY, '', IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
 }
 
 /**
@@ -237,7 +245,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
   const cacheKey = buildRecallCacheKey(chat, cfg);
   const cached = cacheKey ? loadRecallCache() : null;
   if (cacheKey && cached && cached.key === cacheKey) {
-    fn(RECALL_INJECT_KEY, cached.text, IN_CHAT, RECALL_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+    fn(RECALL_INJECT_KEY, cached.text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     restoreRecallDebug(cached.debug);
     setRecallStatus(`${cached.debug.status} (Tái sử dụng bộ nhớ đệm)`);
     return;
@@ -291,7 +299,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
     const now = latestStoryTime(chat);
     const { text, tiers } = buildRecallText(ranked, cfg, selfScope, now);
     recordRerankDebug(ranked, tiers, selfScope);
-    fn(RECALL_INJECT_KEY, text, IN_CHAT, RECALL_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+    fn(RECALL_INJECT_KEY, text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     setRecallInjected(text);
     setRecallStatus(text ? 'Triệu hồi hoàn tất' : 'Triệu hồi hoàn tất: không có nội dung đạt chuẩn, lượt này không chèn');
     // 实算成功才落缓存(失败/降级路径不缓存,下次重试)。存调试快照供命中时还原面板。
@@ -450,7 +458,13 @@ function fmtStoryTimeHead(storyTime: string, now: string): string {
  */
 function fmtChunk(h: RankedHit, body: string, bodyHasInlineTime: boolean, selfScope: string | null, now: string): string {
   const src = `[${sourceLabel(h, selfScope)}]`;
-  if (bodyHasInlineTime) return `${src} ${body}`;
+  if (bodyHasInlineTime) {
+    // 全文自身保留原始起止时间标签，但仍需在全文前补充相对时间，
+    // 避免全文档与摘要档在时间感知上表现不一致。
+    const end = splitTimeLabel((h.storyTime || '').trim()).end ?? '';
+    const rel = relativeTimeLabel(end, now);
+    return rel ? `${src}【${rel}】 ${body}` : `${src} ${body}`;
+  }
   const head = fmtStoryTimeHead(h.storyTime || '', now);
   return head ? `${src}${head}${body}` : `${src} ${body}`;
 }

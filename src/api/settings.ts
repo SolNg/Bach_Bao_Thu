@@ -1,6 +1,7 @@
 import { getContext } from '@/st/context';
 import { normalizeTemplate, type VarTemplate } from '@/memory/types';
 import { reactive, watch } from 'vue';
+import { DEFAULT_RECALL_INJECTION_DEPTH, normalizeRecallInjectionDepth } from '@/memory/vector/depth';
 
 /**
  * 副 API Cài đặt(全局,跨聊天)。存进 ST 的 extension_settings(→ 服务器 settings.json),
@@ -23,6 +24,8 @@ export interface ApiChannel {
   temperature: number;
   /** 最大输出 token */
   maxTokens: number;
+  /** 单次请求超时(秒)。超过后主动中断;每个渠道独立配置,默认 180 秒。 */
+  timeoutSec: number;
   /** 流式传输(默认关);开启后按 SSE 增量拼接 */
   stream: boolean;
   /**
@@ -78,6 +81,8 @@ export interface VectorEndpoint {
  *  ③ 最终召回mục数 ≤ finalRecallCount(上限):先放全文档,不足再用Tóm tắt档补,补不满也无妨。
  */
 export interface VectorRecallSettings {
+  /** 召回内容注入深度:D0 最贴近最新输入,数字越大越靠前。 */
+  injectionDepth: number;
   /** 进入 rerank 的候选数:纯按 embedding 相似度取 top-N(不套阈值过滤) */
   rerankCandidates: number;
   /** embedding 相似度阈值:仅用于 ② Tóm tắt档准入门槛(低于此连Tóm tắt都不召回);不影响 ① 取候选 */
@@ -106,7 +111,11 @@ export interface VectorSettings {
   rerank: VectorEndpoint;
   /** 查询重写端点;url 留空复用 embedding */
   queryRewrite: VectorEndpoint;
-  /** 召回参数(候选数/阈值/mục数) */
+  /** 查询重写请求是否置顶注入破限提示词(system;取自「自定义提示词 · 破限」,留空则用内置默认)。默认关。 */
+  queryRewriteJailbreak: boolean;
+  /** 查询重写单次最大输出 token(三角色里仅它生成文本;够放 INTENT + 多条 Q 即可,偏小会截断)。默认 8192。 */
+  queryRewriteMaxTokens: number;
+  /** 召回参数(候选数/阈值/条数) */
   recall: VectorRecallSettings;
 }
 
@@ -139,6 +148,27 @@ export interface UiPrefs {
 /** 字数详尽档位:detailed=详细(默认),concise=精简(Tóm tắt/总结/二次总结字数一并降低)。仅影响内置模板。 */
 export type Verbosity = 'detailed' | 'concise';
 
+/**
+ * 注入设置:各状态块是否注入**主模型**(生成正文的请求)。
+ * 只影响 buildStateInjectionText;副 API 摘要始终看到全量状态、照常记录(防重复记录),不受此影响。
+ * 依赖关系:NPC 名册的在场分档与物品清单的可达判定都走场景树,
+ * 故 scenes 关闭时 npcs/items 实际不注入(界面同步置灰);主角状态自包含,不依赖场景。
+ */
+export interface InjectionSections {
+  /** 眼下局势(sceneFocus 互动局势卡) */
+  sceneFocus: boolean;
+  /** 主角生活细节(仅控制注入;记录始终开启,无开关——不注入时记多少都不影响正文) */
+  lifeDetails: boolean;
+  /** 主角当前状态(性别/年龄/外貌/着装/状态) */
+  protagonist: boolean;
+  /** NPC 名册(依赖场景信息) */
+  npcs: boolean;
+  /** 物品清单(依赖场景信息) */
+  items: boolean;
+  /** 场景信息(当前地点+祖先链+其他已知地点);关闭后 NPC/物品随之不注入 */
+  scenes: boolean;
+}
+
 export interface ApiSettings {
   /** 插件总开关。Đóng后停止一切自动注入/Tóm tắt/总结/隐藏;ST 菜单入口仍在,可重新打开界面再开启。 */
   enabled: boolean;
@@ -155,7 +185,14 @@ export interface ApiSettings {
   assignments: Record<TaskType, string>;
   /** 自动Tóm tắt开关。开启即一并启用:自动隐藏、正文时间标签、积压拦截(不再各自独立开关)。 */
   autoSummaryEnabled: boolean;
-  /** 保留最近 N mục AI 消息发全文(滑动窗口);更早的自动Tóm tắt并隐藏 */
+  /**
+   * 仅摘要模式。继续分析、保存结构化状态,但不向主模型注入当前状态,
+   * 也不再把物品/变量变动旁注写回正文。已有正文旁注不主动清理。
+   */
+  summaryOnlyMode: boolean;
+  /** 注入设置:各状态块是否注入主模型(仅摘要模式开启时整组不生效) */
+  injection: InjectionSections;
+  /** 保留最近 N 条 AI 消息发全文(滑动窗口);更早的自动摘要并隐藏 */
   keepRecent: number;
   /** 排除的Nhân vật名:这些名字(含重名卡)的聊天里,记忆系统所有功能都不生效 */
   excludedChars: string[];
@@ -172,10 +209,20 @@ export interface ApiSettings {
   renderWorldInfoTemplates: boolean;
   /** 叶子Tóm tắt积累到 N mục时,压成一mục L1 总结(L0→L1 阈值,0=Đóng) */
   leafBatchThreshold: number;
-  /** L1 及以上每积累到 N mục时,压成上一层总结(L≥1→L+1 阈值,0=Đóng) */
+  /**
+   * 总结时**在叶子层保留最近 N 条摘要不压缩**(仅 L0→L1 生效,不影响更高层)。
+   * 作用:压缩把一批叶子塌成一段 L1 后,注入端只走「根」——被收纳的叶子不再单独注入,
+   * 细颗粒会一次性丢失(用户实测的「断崖」)。留一截最新叶子当根,注入端始终有细节兜底。
+   * 机制:触发门槛抬到 `leafBatchThreshold + leafKeepRecent`,但每次仍只压最旧的
+   * `leafBatchThreshold` 条(不改总结质量),newest 的 N 条自然留下。
+   * 0=保持旧行为(攒够即全压);默认 3。设太大 = 迟迟不压、叶子堆积。 */
+  leafKeepRecent: number;
+  /** L1 每积累到 N 条时,压成一条 L2 总结(L1→L2 阈值,0=关闭) */
   resummaryThreshold: number;
-  /** 状态快照里附带「近期已完成计划/Huyền niệm」的mục数:**计划、Huyền niệm各取最近 N mục**(0=不附带)。
-   *  防 AI 把刚了结的计划当未完成又去推进/重新 add;注入与副APITóm tắt两端同口径附带。 */
+  /** L2 及以上每积累到 N 条时,压成上一层总结(L≥2→L+1 阈值,0=关闭) */
+  higherResummaryThreshold: number;
+  /** 状态快照里附带「近期已完成计划/悬念」的条数:**计划、悬念各取最近 N 条**(0=不附带)。
+   *  防 AI 把刚了结的计划当未完成又去推进/重新 add;注入与副API摘要两端同口径附带。 */
   recentResolvedPlansCount: number;
   /** Tóm tắt/总结失败(请求报错或 JSON 解析失败)的最大重试次数。0=不重试;默认 1(最多再试一次)。 */
   summaryMaxRetries: number;
@@ -197,6 +244,32 @@ export interface ApiSettings {
 
 // extension_settings 里的命名空间键;localStorage 是旧版残留,仅用于一次性迁移。
 const SETTINGS_KEY = 'baibai_book';
+const SHARED_CHANNELS_KEY = 'baibai_api_channels';
+const SHARED_CHANNELS_EVENT = 'st-baibai-api-channels:changed';
+const SHARED_CHANNELS_SCHEMA_VERSION = 1;
+
+/* —— 排除设置共享存储:与柏宝绘等「柏宝」插件共用同一份排除名单(渠道同款协议) ——
+   真身存在 extensionSettings[SHARED_EXCLUDES_KEY](带 revision),各插件的设置里只留镜像。
+   任一端写入后广播事件,其他端收到后从 extensionSettings 重读并应用,实现跨插件实时同步。
+   双端语义一致:排除角色=功能停用、整本/条目名排除=副API世界书过滤、清洗标签=正文整块删除。 */
+const SHARED_EXCLUDES_KEY = 'baibai_exclude_settings';
+const SHARED_EXCLUDES_EVENT = 'st-baibai-exclude-settings:changed';
+const SHARED_EXCLUDES_SCHEMA_VERSION = 1;
+
+interface SharedChannelsStore {
+  schemaVersion: number;
+  revision: number;
+  channels: ApiChannel[];
+}
+
+interface SharedExcludesStore {
+  schemaVersion: number;
+  revision: number;
+  excludedChars: string[];
+  excludedWorldNames: string[];
+  excludedWorldInfoPatterns: string[];
+  customStripTags: string[];
+}
 
 /** mục目名过滤的内置默认规则:首次载入时「播种」进用户列表(见 hydrateSettings),之后用户可自由增删。
  *  \[mvu…\] = 过滤Biến số框架 MVU 的机制mục目(对剧情Tóm tắt是纯噪音)。大小写不敏感(engine 编译带 i)。 */
@@ -243,18 +316,23 @@ function defaults(): ApiSettings {
       embedding: { url: 'https://api.siliconflow.cn/v1', key: '', model: 'Qwen/Qwen3-Embedding-8B', timeoutSec: 10, retries: 1 },
       rerank: { url: '', key: '', model: 'Qwen/Qwen3-Reranker-4B', timeoutSec: 20, retries: 1 },
       queryRewrite: { url: '', key: '', model: 'Qwen/Qwen3.5-27B', timeoutSec: 90, retries: 1 },
+      queryRewriteJailbreak: false,
+      queryRewriteMaxTokens: 8192,
       recall: {
+        injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
         rerankCandidates: 20,
         embeddingThreshold: 0.8,
         rerankThreshold: 0.9,
         fullTextCount: 2,
         finalRecallCount: 5,
-        minAiFloors: 0,
+        minAiFloors: 30,
       },
     },
     channels: [],
     assignments: { summary: '', resummary: '' },
     autoSummaryEnabled: true,
+    summaryOnlyMode: false,
+    injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, items: true, scenes: true },
     keepRecent: 3,
     excludedChars: [],
     excludedWorldNames: [],
@@ -264,7 +342,9 @@ function defaults(): ApiSettings {
     wiPatternsSeeded: false,
     renderWorldInfoTemplates: true,
     leafBatchThreshold: 12,
-    resummaryThreshold: 7,
+    leafKeepRecent: 3,
+    resummaryThreshold: 6,
+    higherResummaryThreshold: 3,
     recentResolvedPlansCount: 5,
     summaryMaxRetries: 1,
     batchMaxChars: 30000,
@@ -321,6 +401,16 @@ function normalize(raw: unknown): ApiSettings {
   // Kết xuất mẫu Thế giới thư: mặc định bật (true)
   merged.renderWorldInfoTemplates =
     typeof merged.renderWorldInfoTemplates === 'boolean' ? merged.renderWorldInfoTemplates : true;
+  // 注入设置:嵌套对象,逐字段兜底(老数据没有 injection 键时全回退 true = 老行为不变)
+  const ri = ((raw as Partial<ApiSettings>).injection ?? {}) as Partial<InjectionSections>;
+  merged.injection = {
+    sceneFocus: typeof ri.sceneFocus === 'boolean' ? ri.sceneFocus : true,
+    lifeDetails: typeof ri.lifeDetails === 'boolean' ? ri.lifeDetails : true,
+    protagonist: typeof ri.protagonist === 'boolean' ? ri.protagonist : true,
+    npcs: typeof ri.npcs === 'boolean' ? ri.npcs : true,
+    items: typeof ri.items === 'boolean' ? ri.items : true,
+    scenes: typeof ri.scenes === 'boolean' ? ri.scenes : true,
+  };
   // vector 同为嵌套对象(且内含子对象),逐层兜底,老数据缺字段时回退默认。
   // 注:旧结构曾有 vector.channels + {channel,model};扁平化后弃用,逐Nhân vật按 url/key/model 兜底,
   // 老数据缺这些字段会回退空串(等于「未配置」,用户重填一次即可)。
@@ -333,16 +423,36 @@ function normalize(raw: unknown): ApiSettings {
     queryRewrite: normalizeVectorEndpoint(rv.queryRewrite, d.vector.queryRewrite),
     recall: { ...d.vector.recall, ...(rv.recall ?? {}) },
   };
+  // 召回注入深度:非负整数;老配置缺失、非法或输入框暂时为空时回退 D0。
+  merged.vector.recall.injectionDepth = normalizeRecallInjectionDepth(merged.vector.recall.injectionDepth);
   // 召回起始 AI 楼数:非负整数,缺失/非法回退 0(不限制)
   merged.vector.recall.minAiFloors =
     Number.isFinite(merged.vector.recall.minAiFloors) && merged.vector.recall.minAiFloors >= 0
       ? Math.floor(merged.vector.recall.minAiFloors)
       : 0;
-  // 副 API 渠道:逐个补全新加的字段(老数据没有 stream/excludeParams),并校验类型
+  // 查询重写破限开关:布尔,缺失(老数据无此键)回退 false(默认不注入)
+  merged.vector.queryRewriteJailbreak =
+    typeof merged.vector.queryRewriteJailbreak === 'boolean' ? merged.vector.queryRewriteJailbreak : false;
+  // 查询重写最大输出 token:正整数,下限 256(太小会截断 INTENT/Q),缺失/非法回退默认 8192
+  merged.vector.queryRewriteMaxTokens =
+    Number.isFinite(merged.vector.queryRewriteMaxTokens) && merged.vector.queryRewriteMaxTokens >= 256
+      ? Math.floor(merged.vector.queryRewriteMaxTokens)
+      : 8192;
+  // 副 API 渠道:逐个补全新加的字段(老数据没有 timeoutSec/stream/excludeParams),并校验类型
   merged.channels = (Array.isArray(merged.channels) ? merged.channels : []).map(normalizeChannel);
   // 字数档位:仅两个合法值,旧数据缺失/非法回退详细(= 老用户行为不变)
   merged.verbosity = merged.verbosity === 'concise' ? 'concise' : 'detailed';
-  // 近期已完成计划mục数:非负整数,缺失/非法回退默认 5(计划/Huyền niệm各取 N;0=不附带)
+  // 叶子层保留条数:非负整数,缺失/非法回退默认 3(0=旧行为攒够即全压)
+  merged.leafKeepRecent =
+    Number.isFinite(merged.leafKeepRecent) && merged.leafKeepRecent >= 0
+      ? Math.floor(merged.leafKeepRecent)
+      : 3;
+  // 高层总结阈值:老配置没有该字段时补 3,避免 L2 继续按 7 条堆积成长文本
+  merged.higherResummaryThreshold =
+    Number.isFinite(merged.higherResummaryThreshold) && merged.higherResummaryThreshold >= 0
+      ? Math.floor(merged.higherResummaryThreshold)
+      : 3;
+  // 近期已完成计划条数:非负整数,缺失/非法回退默认 5(计划/悬念各取 N;0=不附带)
   merged.recentResolvedPlansCount =
     Number.isFinite(merged.recentResolvedPlansCount) && merged.recentResolvedPlansCount >= 0
       ? Math.floor(merged.recentResolvedPlansCount)
@@ -424,7 +534,7 @@ function normalizeVectorEndpoint(
   };
 }
 
-/** 补全单个渠道的缺失字段(stream/excludeParams 是后加的),并校验类型。 */
+/** 补全单个渠道的缺失字段(timeoutSec/stream/excludeParams 是后加的),并校验类型。 */
 function normalizeChannel(c: Partial<ApiChannel>): ApiChannel {
   return {
     id: typeof c.id === 'string' ? c.id : `ch_${Date.now()}_${++chanSeq}`,
@@ -434,6 +544,10 @@ function normalizeChannel(c: Partial<ApiChannel>): ApiChannel {
     model: typeof c.model === 'string' ? c.model : '',
     temperature: typeof c.temperature === 'number' ? c.temperature : 1.0,
     maxTokens: typeof c.maxTokens === 'number' ? c.maxTokens : 65535,
+    timeoutSec:
+      typeof c.timeoutSec === 'number' && Number.isFinite(c.timeoutSec) && c.timeoutSec > 0
+        ? Math.floor(c.timeoutSec)
+        : 180,
     stream: typeof c.stream === 'boolean' ? c.stream : false,
     prefill: typeof c.prefill === 'boolean' ? c.prefill : true, // 后加字段:老数据默认开(保持原行为)
     excludeParams: Array.isArray(c.excludeParams)
@@ -447,6 +561,12 @@ export const apiSettings = reactive<ApiSettings>(defaults());
 
 // 守门标志:hydrate 完成前不回写,避免「默认值」覆盖服务器上已存的Cài đặt。
 let ready = false;
+let sharedChannelsFingerprint = '';
+let sharedChannelsRevision = 0;
+let sharedChannelsListenerBound = false;
+let sharedExcludesFingerprint = '';
+let sharedExcludesRevision = 0;
+let sharedExcludesListenerBound = false;
 
 // hydrate 完成后要通知的订阅者(如 ui.ts:settings 就绪后才能拿到同步过来的主题/导航位置)。
 // 若订阅时已就绪则立刻回调,避免错过时序。
@@ -465,6 +585,8 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.channels = src.channels;
   target.assignments = src.assignments;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
+  target.summaryOnlyMode = src.summaryOnlyMode;
+  target.injection = src.injection;
   target.keepRecent = src.keepRecent;
   target.excludedChars = src.excludedChars;
   target.excludedWorldNames = src.excludedWorldNames;
@@ -472,7 +594,9 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.wiPatternsSeeded = src.wiPatternsSeeded;
   target.renderWorldInfoTemplates = src.renderWorldInfoTemplates;
   target.leafBatchThreshold = src.leafBatchThreshold;
+  target.leafKeepRecent = src.leafKeepRecent;
   target.resummaryThreshold = src.resummaryThreshold;
+  target.higherResummaryThreshold = src.higherResummaryThreshold;
   target.recentResolvedPlansCount = src.recentResolvedPlansCount;
   target.summaryMaxRetries = src.summaryMaxRetries;
   target.batchMaxChars = src.batchMaxChars;
@@ -482,11 +606,221 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.varsTemplateByChar = src.varsTemplateByChar;
 }
 
+function channelFingerprint(channels: ApiChannel[]): string {
+  return JSON.stringify(channels);
+}
+
+function readSharedChannels(raw: unknown): SharedChannelsStore | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const store = raw as Partial<SharedChannelsStore>;
+  if (!Array.isArray(store.channels)) return null;
+  return {
+    schemaVersion: SHARED_CHANNELS_SCHEMA_VERSION,
+    revision:
+      typeof store.revision === 'number' && Number.isFinite(store.revision)
+        ? Math.max(0, Math.floor(store.revision))
+        : 0,
+    channels: store.channels.map(normalizeChannel),
+  };
+}
+
+function writeSharedChannels(dispatch = true): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  sharedChannelsRevision += 1;
+  const store: SharedChannelsStore = {
+    schemaVersion: SHARED_CHANNELS_SCHEMA_VERSION,
+    revision: sharedChannelsRevision,
+    channels: JSON.parse(JSON.stringify(apiSettings.channels)) as ApiChannel[],
+  };
+  ctx.extensionSettings[SHARED_CHANNELS_KEY] = store;
+  sharedChannelsFingerprint = channelFingerprint(store.channels);
+  ctx.saveSettingsDebounced?.();
+  if (dispatch) {
+    window.dispatchEvent(
+      new CustomEvent(SHARED_CHANNELS_EVENT, {
+        detail: { revision: store.revision, source: 'ST-BaiBai-Book' },
+      }),
+    );
+  }
+}
+
+function applySharedChannels(store: SharedChannelsStore): void {
+  const fingerprint = channelFingerprint(store.channels);
+  sharedChannelsRevision = Math.max(sharedChannelsRevision, store.revision);
+  if (fingerprint === sharedChannelsFingerprint) return;
+  apiSettings.channels = store.channels;
+  sharedChannelsFingerprint = fingerprint;
+
+  const ids = new Set(apiSettings.channels.map(channel => channel.id));
+  if (apiSettings.assignments.summary && !ids.has(apiSettings.assignments.summary)) {
+    apiSettings.assignments.summary = '';
+  }
+  if (apiSettings.assignments.resummary && !ids.has(apiSettings.assignments.resummary)) {
+    apiSettings.assignments.resummary = '';
+  }
+}
+
+function bindSharedChannelsListener(): void {
+  if (sharedChannelsListenerBound) return;
+  sharedChannelsListenerBound = true;
+  window.addEventListener(SHARED_CHANNELS_EVENT, () => {
+    const ctx = getContext();
+    const store = readSharedChannels(ctx?.extensionSettings?.[SHARED_CHANNELS_KEY]);
+    if (store) applySharedChannels(store);
+  });
+}
+
+function hydrateSharedChannels(legacyChannels: ApiChannel[]): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  const stored = readSharedChannels(ctx.extensionSettings[SHARED_CHANNELS_KEY]);
+  if (stored) {
+    applySharedChannels(stored);
+  } else {
+    apiSettings.channels = legacyChannels.map(normalizeChannel);
+    sharedChannelsFingerprint = channelFingerprint(apiSettings.channels);
+    writeSharedChannels(false);
+  }
+  bindSharedChannelsListener();
+}
+
+/* ============ 排除设置共享存储(与柏宝绘共用,协议与渠道完全同构) ============ */
+
+function excludesFingerprint(ex: Pick<ApiSettings, 'excludedChars' | 'excludedWorldNames' | 'excludedWorldInfoPatterns' | 'customStripTags'>): string {
+  return JSON.stringify([
+    ex.excludedChars,
+    ex.excludedWorldNames,
+    ex.excludedWorldInfoPatterns,
+    ex.customStripTags,
+  ]);
+}
+
+/** 判断名单里除内置默认条目名规则(mvu)外,是否还有任何用户数据。 */
+function excludesHasUserData(ex: Pick<ApiSettings, 'excludedChars' | 'excludedWorldNames' | 'excludedWorldInfoPatterns' | 'customStripTags'>): boolean {
+  const patterns = ex.excludedWorldInfoPatterns.filter(p => !DEFAULT_WI_PATTERNS.includes(p));
+  return (
+    ex.excludedChars.length > 0 ||
+    ex.excludedWorldNames.length > 0 ||
+    patterns.length > 0 ||
+    ex.customStripTags.length > 0
+  );
+}
+
+/** 从共享存储原样读出四名单,逐名单按本地 normalize 同口径清洗(缺字段/类型不符回退空数组)。 */
+function readSharedExcludes(raw: unknown): SharedExcludesStore | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const store = raw as Partial<SharedExcludesStore>;
+  if (!Array.isArray(store.excludedChars)) return null;
+  return {
+    schemaVersion: SHARED_EXCLUDES_SCHEMA_VERSION,
+    revision:
+      typeof store.revision === 'number' && Number.isFinite(store.revision)
+        ? Math.max(0, Math.floor(store.revision))
+        : 0,
+    excludedChars: store.excludedChars.filter((x): x is string => typeof x === 'string'),
+    excludedWorldNames: Array.isArray(store.excludedWorldNames)
+      ? store.excludedWorldNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [],
+    excludedWorldInfoPatterns: Array.isArray(store.excludedWorldInfoPatterns)
+      ? store.excludedWorldInfoPatterns.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [],
+    customStripTags: Array.isArray(store.customStripTags)
+      ? Array.from(
+        new Set(
+          store.customStripTags
+            .filter((x): x is string => typeof x === 'string')
+            .map(sanitizeTagName)
+            .filter(Boolean),
+        ),
+      )
+      : [],
+  };
+}
+
+function writeSharedExcludes(dispatch = true): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  sharedExcludesRevision += 1;
+  const store: SharedExcludesStore = {
+    schemaVersion: SHARED_EXCLUDES_SCHEMA_VERSION,
+    revision: sharedExcludesRevision,
+    excludedChars: JSON.parse(JSON.stringify(apiSettings.excludedChars)) as string[],
+    excludedWorldNames: JSON.parse(JSON.stringify(apiSettings.excludedWorldNames)) as string[],
+    excludedWorldInfoPatterns: JSON.parse(JSON.stringify(apiSettings.excludedWorldInfoPatterns)) as string[],
+    customStripTags: JSON.parse(JSON.stringify(apiSettings.customStripTags)) as string[],
+  };
+  ctx.extensionSettings[SHARED_EXCLUDES_KEY] = store;
+  sharedExcludesFingerprint = excludesFingerprint(store);
+  ctx.saveSettingsDebounced?.();
+  if (dispatch) {
+    window.dispatchEvent(
+      new CustomEvent(SHARED_EXCLUDES_EVENT, {
+        detail: { revision: store.revision, source: 'ST-BaiBai-Book' },
+      }),
+    );
+  }
+}
+
+function applySharedExcludes(store: SharedExcludesStore): void {
+  const fingerprint = excludesFingerprint(store);
+  sharedExcludesRevision = Math.max(sharedExcludesRevision, store.revision);
+  if (fingerprint === sharedExcludesFingerprint) return;
+  apiSettings.excludedChars = store.excludedChars;
+  apiSettings.excludedWorldNames = store.excludedWorldNames;
+  apiSettings.excludedWorldInfoPatterns = store.excludedWorldInfoPatterns;
+  apiSettings.customStripTags = store.customStripTags;
+  sharedExcludesFingerprint = fingerprint;
+}
+
+function bindSharedExcludesListener(): void {
+  if (sharedExcludesListenerBound) return;
+  sharedExcludesListenerBound = true;
+  window.addEventListener(SHARED_EXCLUDES_EVENT, () => {
+    const ctx = getContext();
+    const store = readSharedExcludes(ctx?.extensionSettings?.[SHARED_EXCLUDES_KEY]);
+    if (store) applySharedExcludes(store);
+  });
+}
+
+/**
+ * 排除设置共享存储接管:存在则以共享为准覆盖本插件镜像;
+ * 不存在则以本插件当前名单(老用户已配置 + 已播种的默认规则)为种子写入。
+ * 播种只在「无存储」时发生,天然满足「只发一次、删了不补回」,无需额外标记。
+ *
+ * 自愈守卫:共享存储存在但完全没有用户数据(疑似早期版本的「空种子」遗留——
+ * 没有数据的插件曾经也会创建共享存储,导致双方互相同步成空),
+ * 而本插件名单里还有用户数据时 → 不领养空 store,以本插件为准回写共享存储并广播,
+ * 把真实数据修复回去。注意:用户在任一端有意清空名单后,store 里的清空结果
+ * 会与本地一致(fingerprint 相同),不会误判。
+ */
+function hydrateSharedExcludes(): void {
+  const ctx = getContext();
+  if (!ctx?.extensionSettings) return;
+  const stored = readSharedExcludes(ctx.extensionSettings[SHARED_EXCLUDES_KEY]);
+  if (stored) {
+    if (!excludesHasUserData(stored) && excludesHasUserData(apiSettings)) {
+      writeSharedExcludes(true);
+    } else {
+      applySharedExcludes(stored);
+    }
+  } else {
+    sharedExcludesFingerprint = excludesFingerprint(apiSettings);
+    writeSharedExcludes(false);
+  }
+  bindSharedExcludesListener();
+}
+
 /** 写回 extension_settings 并防抖落盘到服务器(跨设备同步的关键)。 */
 function persist(): void {
   const ctx = getContext();
   if (!ctx?.extensionSettings) return;
   ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(apiSettings));
+  const fingerprint = channelFingerprint(apiSettings.channels);
+  if (fingerprint !== sharedChannelsFingerprint) writeSharedChannels();
+  // 排除名单有改动 → 同步写共享存储并广播(指纹比对防回环)
+  const exFingerprint = excludesFingerprint(apiSettings);
+  if (exFingerprint !== sharedExcludesFingerprint) writeSharedExcludes();
   ctx.saveSettingsDebounced?.();
 }
 
@@ -537,7 +871,9 @@ export function hydrateSettings(): void {
     }
   }
 
-  // 播种内置默认mục目名规则:仅当从未发放过(老用户/新用户首次)才补进列表,并置标记 + 落盘。
+  hydrateSharedChannels(apiSettings.channels);
+
+  // 播种内置默认条目名规则:仅当从未发放过(老用户/新用户首次)才补进列表,并置标记 + 落盘。
   // 只发一次——用户之后删空也不会被反复塞回。追加而非覆盖,不动用户已有的自定义规则。
   if (!apiSettings.wiPatternsSeeded) {
     for (const pat of DEFAULT_WI_PATTERNS) {
@@ -547,6 +883,9 @@ export function hydrateSettings(): void {
     ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(apiSettings));
     ctx.saveSettingsDebounced?.();
   }
+
+  // 排除名单共享存储接管(在播种之后:老用户名单/新播种规则作为种子写入)
+  hydrateSharedExcludes();
 
   ready = true;
   for (const cb of readyCbs.splice(0)) {
@@ -578,6 +917,7 @@ export function newChannel(): ApiChannel {
     model: '',
     temperature: 1.0,
     maxTokens: 65535,
+    timeoutSec: 180,
     stream: false,
     prefill: true,
     excludeParams: [],

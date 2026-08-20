@@ -1,9 +1,14 @@
+import { apiSettings } from '@/api/settings';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { fmtItemLogInline } from './prompts';
+import { mergeLifeDetailsOp, normalizeLifeDetailText } from './lifeDetails';
+import { mergeProtagonistDelta } from './protagonist';
 import { memory, recomputeDerived, saveMemory, scheduleLeafFlush } from './store';
 import { readItemsTagText, writeItemLogTag, writeVarLogTag } from './timeTag';
+import { scheduleVectorIndex } from './vector';
+import { invalidateRecallCache } from './vector/cache';
 import { createEmptyMemory } from './types';
-import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, MemNpc, MemPlan, MemScene, MemSummary, NpcDelta, PlanResolveItem, SceneDelta, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
+import type { BaibaiMemory, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcDelta, PlanResolveItem, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
 
 let idSeq = 0;
 /** 生成稳定唯一 id(不依赖 random;时间走 nowMs 便于测试注入) */
@@ -21,7 +26,364 @@ function norm(s: string): string {
   return s.trim().toLowerCase();
 }
 
-/* ============ Xác nhận性 id ============ */
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function scalarText(v: unknown): string {
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  return '';
+}
+
+function optText(v: unknown): string | undefined {
+  return scalarText(v) || undefined;
+}
+
+/** 覆盖补丁文本:undefined=未提供;空字符串=明确清空。 */
+function patchText(v: unknown): string | undefined {
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  return undefined;
+}
+
+function optBool(v: unknown): boolean | undefined {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+  }
+  return undefined;
+}
+
+function optNumber(v: unknown): number | undefined {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v.trim());
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+function arr(v: unknown): unknown[] {
+  if (v === undefined || v === null) return [];
+  return Array.isArray(v) ? v : [v];
+}
+
+function namedText(v: unknown, keys: string[] = ['name', 'id', 'content']): string {
+  const direct = scalarText(v);
+  if (direct) return direct;
+  if (!isRecord(v)) return '';
+  for (const key of keys) {
+    const s = scalarText(v[key]);
+    if (s) return s;
+  }
+  return '';
+}
+
+function cleanTextList(v: unknown, keys?: string[]): string[] {
+  return arr(v).map(x => namedText(x, keys)).filter(Boolean);
+}
+
+function cleanPath(v: unknown): string[] {
+  if (Array.isArray(v)) return normScenePath(v);
+  const s = scalarText(v);
+  return s ? [s] : [];
+}
+
+function cleanItemDelta(raw: unknown): ItemDelta | null {
+  if (!isRecord(raw)) {
+    const name = scalarText(raw);
+    return name ? { name } : null;
+  }
+  const name = namedText(raw, ['name', 'item', 'id']);
+  if (!name) return null;
+  return {
+    name,
+    desc: optText(raw.desc),
+    qty: optNumber(raw.qty),
+    carried: optBool(raw.carried),
+    location: optText(raw.location),
+  };
+}
+
+function cleanItemList(v: unknown): ItemDelta[] {
+  return arr(v).map(cleanItemDelta).filter((x): x is ItemDelta => !!x);
+}
+
+function cleanSceneDelta(raw: unknown): SceneDelta | null {
+  if (!isRecord(raw)) return null;
+  const path = cleanPath(raw.path);
+  const desc = optText(raw.desc);
+  return path.length && desc ? { path, desc } : null;
+}
+
+function cleanSceneList(v: unknown): SceneDelta[] {
+  return arr(v).map(cleanSceneDelta).filter((x): x is SceneDelta => !!x);
+}
+
+function cleanSceneReparent(raw: unknown): SceneReparent | null {
+  if (!isRecord(raw)) return null;
+  const node = cleanPath(raw.node);
+  const newPath = cleanPath(raw.newPath);
+  if (!node.length || !newPath.length) return null;
+  const descs: Record<string, string> = {};
+  if (isRecord(raw.descs)) {
+    for (const [k, v] of Object.entries(raw.descs)) {
+      const key = scalarText(k);
+      const val = optText(v);
+      if (key && val) descs[key] = val;
+    }
+  }
+  return { node, newPath, descs };
+}
+
+function cleanSceneReparentList(v: unknown): SceneReparent[] {
+  return arr(v).map(cleanSceneReparent).filter((x): x is SceneReparent => !!x);
+}
+
+function cleanSceneOp(raw: unknown): SceneOp | null {
+  if (!isRecord(raw)) return null;
+  if (raw.op === 'add' || raw.op === 'update') {
+    const entry = cleanSceneDelta(raw);
+    return entry ? { op: raw.op, ...entry } : null;
+  }
+  if (raw.op === 'reparent') {
+    const entry = cleanSceneReparent(raw);
+    return entry ? { op: 'reparent', ...entry } : null;
+  }
+  if (raw.op === 'remove') {
+    const path = cleanPath(raw.path);
+    return path.length ? { op: 'remove', path } : null;
+  }
+  return null;
+}
+
+function cleanSceneOpList(v: unknown): SceneOp[] {
+  return arr(v).map(cleanSceneOp).filter((x): x is SceneOp => !!x);
+}
+
+function cleanNpcDelta(raw: unknown): NpcDelta | null {
+  if (!isRecord(raw)) {
+    const name = scalarText(raw);
+    return name ? { name } : null;
+  }
+  const name = namedText(raw, ['name', 'npc', 'id']);
+  if (!name) return null;
+  return {
+    name,
+    gender: optText(raw.gender),
+    age: optText(raw.age),
+    ageTime: optText(raw.ageTime),
+    relation: optText(raw.relation),
+    ties: optText(raw.ties),
+    title: optText(raw.title),
+    desc: optText(raw.desc),
+    personality: optText(raw.personality),
+    // 即时层(覆盖型快照)用 patchText:省略=保持旧值,空字符串=明确清空(痊愈/脱下)。
+    // 与 cleanProtagonistDelta 同语义;optText 会把空串洗成 undefined,导致永远无法清空。
+    outfit: patchText(raw.outfit),
+    condition: patchText(raw.condition),
+    important: optBool(raw.important),
+    follow: optBool(raw.follow),
+    location: optText(raw.location),
+  };
+}
+
+function cleanNpcList(v: unknown): NpcDelta[] {
+  return arr(v).map(cleanNpcDelta).filter((x): x is NpcDelta => !!x);
+}
+
+/**
+ * 清洗局势卡快照,三态语义与 patchText 同族:
+ *  - undefined → undefined(未提供=不更新)
+ *  - null      → null(明确清空:场面彻底结束/章节落幕)
+ *  - 对象      → 规范化后的整卡(缺局面一句话则视为无效更新,不当清空)
+ */
+function cleanSceneFocus(raw: unknown): SceneFocus | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const situation = optText(raw.situation);
+  if (!situation) return undefined;
+  const out: SceneFocus = { situation, participants: cleanTextList(raw.participants) };
+  // currentFocus 已废弃:不再提示 AI 输出,此处仅为重放旧 delta 保留兼容
+  const currentFocus = optText(raw.currentFocus);
+  if (currentFocus) out.currentFocus = currentFocus;
+  const tension = optText(raw.tension);
+  if (tension) out.tension = tension;
+  const pendingBeat = optText(raw.pendingBeat);
+  if (pendingBeat) out.pendingBeat = pendingBeat;
+  return out;
+}
+
+/** 清洗生活细节 add:text 必填;topics/anchors 各留前几个短词。 */
+function cleanLifeDetailAdd(raw: unknown): LifeDetailAdd | null {
+  if (!isRecord(raw)) return null;
+  const text = optText(raw.text);
+  if (!text) return null;
+  const out: LifeDetailAdd = { text };
+  const topics = cleanTextList(raw.topics).slice(0, 3);
+  if (topics.length) out.topics = topics;
+  const anchors = cleanTextList(raw.anchors).slice(0, 5);
+  if (anchors.length) out.anchors = anchors;
+  const until = optText(raw.until);
+  if (until) out.until = until;
+  return out;
+}
+function cleanLifeDetailAddList(v: unknown): LifeDetailAdd[] {
+  return arr(v).map(cleanLifeDetailAdd).filter((x): x is LifeDetailAdd => !!x);
+}
+
+/** 清洗生活细节 update:稳定 id 必填;tier 仅手动 op 出现,透传合法值。 */
+function cleanLifeDetailUpdate(raw: unknown): (LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' }) | null {
+  if (!isRecord(raw)) return null;
+  const id = optText(raw.id);
+  if (!id) return null;
+  const out: LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' } = { id };
+  const text = optText(raw.text);
+  if (text) out.text = text;
+  if (raw.topics !== undefined) out.topics = cleanTextList(raw.topics).slice(0, 3);
+  if (raw.anchors !== undefined) out.anchors = cleanTextList(raw.anchors).slice(0, 5);
+  if (raw.until !== undefined) out.until = optText(raw.until) ?? ''; // 空串=清除时效
+  const tier = optText(raw.tier);
+  if (tier === 'pinned' || tier === 'active' || tier === 'archive') out.tier = tier;
+  return out;
+}
+function cleanLifeDetailUpdateList(v: unknown): (LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' })[] {
+  return arr(v).map(cleanLifeDetailUpdate).filter((x): x is LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' } => !!x);
+}
+
+function cleanProtagonistDelta(raw: unknown): ProtagonistDelta | null {
+  if (!isRecord(raw)) return null;
+  const out: ProtagonistDelta = {};
+  for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit', 'condition'] as const) {
+    const value = patchText(raw[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+type PlanAdd = { kind: 'plan' | 'suspense'; content: string; createdTime?: string; targetTime?: string };
+
+function cleanPlanAdd(raw: unknown): PlanAdd | null {
+  if (!isRecord(raw)) {
+    const content = scalarText(raw);
+    return content ? { kind: 'plan', content } : null;
+  }
+  const content = namedText(raw, ['content', 'text', 'name']);
+  if (!content) return null;
+  return {
+    kind: raw.kind === 'suspense' ? 'suspense' : 'plan',
+    content,
+    createdTime: optText(raw.createdTime),
+    targetTime: optText(raw.targetTime),
+  };
+}
+
+function cleanPlanAddList(v: unknown): PlanAdd[] {
+  return arr(v).map(cleanPlanAdd).filter((x): x is PlanAdd => !!x);
+}
+
+function cleanStoredPlanResolve(raw: unknown): PlanResolveItem | null {
+  const id = namedText(raw, ['id', 'planId', 'ref']);
+  if (!id) return null;
+  if (!isRecord(raw)) return id;
+  const out: Exclude<PlanResolveItem, string> = { id };
+  if (raw.outcome === 'done' || raw.outcome === 'cancelled' || raw.outcome === 'failed') out.outcome = raw.outcome;
+  const reason = optText(raw.reason);
+  if (reason) out.reason = reason;
+  return out;
+}
+
+function cleanStoredPlanResolveList(v: unknown): PlanResolveItem[] {
+  return arr(v).map(cleanStoredPlanResolve).filter((x): x is PlanResolveItem => !!x);
+}
+
+function cleanStoredDelta(raw: StoredDelta): StoredDelta {
+  if (!isRecord(raw)) return {};
+  const out: StoredDelta = {};
+  const time = optText(raw.time);
+  const location = optText(raw.location);
+  const locationPath = cleanPath(raw.locationPath);
+  if (time) out.time = time;
+  if (location) out.location = location;
+  if (raw.locationPath !== undefined) out.locationPath = locationPath;
+  const sceneFocus = cleanSceneFocus(raw.sceneFocus);
+  if (sceneFocus !== undefined) out.sceneFocus = sceneFocus;
+  const protagonist = cleanProtagonistDelta(raw.protagonist);
+  if (protagonist) out.protagonist = protagonist;
+
+  if (isRecord(raw.items)) {
+    const items: NonNullable<StoredDelta['items']> = {};
+    const add = cleanItemList(raw.items.add);
+    const update = cleanItemList(raw.items.update);
+    const remove = cleanTextList(raw.items.remove, ['name', 'item', 'id']);
+    if (add.length) items.add = add;
+    if (update.length) items.update = update;
+    if (remove.length) items.remove = remove;
+    if (Object.keys(items).length) out.items = items;
+  }
+
+  if (isRecord(raw.scenes)) {
+    const scenes: NonNullable<StoredDelta['scenes']> = {};
+    const add = cleanSceneList(raw.scenes.add);
+    const update = cleanSceneList(raw.scenes.update);
+    const reparent = cleanSceneReparentList(raw.scenes.reparent);
+    const remove = arr(raw.scenes.remove).map(cleanPath).filter(p => p.length);
+    const ops = cleanSceneOpList(raw.scenes.ops);
+    if (add.length) scenes.add = add;
+    if (update.length) scenes.update = update;
+    if (reparent.length) scenes.reparent = reparent;
+    if (remove.length) scenes.remove = remove;
+    if (ops.length) scenes.ops = ops;
+    if (Object.keys(scenes).length) out.scenes = scenes;
+  }
+
+  if (isRecord(raw.npcs)) {
+    const npcs: NonNullable<StoredDelta['npcs']> = {};
+    const add = cleanNpcList(raw.npcs.add);
+    const update = cleanNpcList(raw.npcs.update);
+    const remove = cleanTextList(raw.npcs.remove, ['name', 'npc', 'id']);
+    if (add.length) npcs.add = add;
+    if (update.length) npcs.update = update;
+    if (remove.length) npcs.remove = remove;
+    if (Object.keys(npcs).length) out.npcs = npcs;
+  }
+
+  if (isRecord(raw.plans)) {
+    const plans: NonNullable<StoredDelta['plans']> = {};
+    const add = cleanPlanAddList(raw.plans.add);
+    const resolve = cleanStoredPlanResolveList(raw.plans.resolve);
+    const remove = cleanTextList(raw.plans.remove, ['id', 'planId']);
+    const reopen = cleanTextList(raw.plans.reopen, ['id', 'planId']);
+    if (add.length) plans.add = add;
+    if (resolve.length) plans.resolve = resolve;
+    if (remove.length) plans.remove = remove;
+    if (reopen.length) plans.reopen = reopen;
+    if (Object.keys(plans).length) out.plans = plans;
+  }
+
+  if (isRecord(raw.lifeDetails)) {
+    const lifeDetails: NonNullable<StoredDelta['lifeDetails']> = {};
+    const add = cleanLifeDetailAddList(raw.lifeDetails.add);
+    const update = cleanLifeDetailUpdateList(raw.lifeDetails.update);
+    const archive = cleanTextList(raw.lifeDetails.archive, ['id', 'ref', 'detailId']);
+    const remove = cleanTextList(raw.lifeDetails.remove, ['id', 'ref', 'detailId']);
+    if (add.length) lifeDetails.add = add;
+    if (update.length) lifeDetails.update = update;
+    if (archive.length) lifeDetails.archive = archive;
+    if (remove.length) lifeDetails.remove = remove;
+    if (Object.keys(lifeDetails).length) out.lifeDetails = lifeDetails;
+  }
+
+  const varOps = finalizeVarOps(raw.varOps);
+  if (varOps.length) out.varOps = varOps;
+  return out;
+}
+
+/* ============ 确定性 id ============ */
 
 /** Vật phẩm id:按规范化名,故重放幂等、手动 op 可稳定引用 */
 export function itemId(name: string): string {
@@ -36,7 +398,12 @@ export function planId(leafId: string, addIndex: number): string {
   return `plan:${leafId}#${addIndex}`;
 }
 
-/** 从一mục resolve 指令取稳定 plan id(兼容裸字符串旧数据) */
+/** 生活细节 id:产生它的叶子 id + 在该叶子 add 数组里的序号(与 planId 同构) */
+export function detailId(leafId: string, addIndex: number): string {
+  return `detail:${leafId}#${addIndex}`;
+}
+
+/** 从一条 resolve 指令取稳定 plan id(兼容裸字符串旧数据) */
 export function resolveEntryId(r: PlanResolveItem): string {
   return typeof r === 'string' ? r : r.id;
 }
@@ -51,17 +418,125 @@ export function sceneId(path: string[]): string {
   return `scene:${normScenePath(path).map(norm).join('/')}`;
 }
 
+/** Index used to resolve item storage text against the scene tree. */
+export interface SceneLocationIndex {
+  byId: Map<string, MemScene>;
+  byParent: Map<string, MemScene[]>;
+  byName: Map<string, MemScene[]>;
+}
+
+function sceneLocationKey(s: string | undefined): string {
+  return (s ?? '').replace(/[\uFE0E\uFE0F]/g, '').trim().toLowerCase();
+}
+
+function sortLocationCandidates(arr: MemScene[]): MemScene[] {
+  return arr.sort((a, b) =>
+    sceneLocationKey(b.name).length - sceneLocationKey(a.name).length
+    || b.path.length - a.path.length
+    || a.createdAt - b.createdAt,
+  );
+}
+
+export function buildSceneLocationIndex(scenes: MemScene[]): SceneLocationIndex {
+  const byId = new Map<string, MemScene>();
+  const byParent = new Map<string, MemScene[]>();
+  const byName = new Map<string, MemScene[]>();
+
+  for (const s of scenes) {
+    byId.set(s.id, s);
+
+    const siblings = byParent.get(s.parentId) ?? [];
+    siblings.push(s);
+    byParent.set(s.parentId, siblings);
+
+    const nameKey = sceneLocationKey(s.name);
+    if (nameKey) {
+      const sameName = byName.get(nameKey) ?? [];
+      sameName.push(s);
+      byName.set(nameKey, sameName);
+    }
+  }
+
+  for (const arr of byParent.values()) sortLocationCandidates(arr);
+  for (const arr of byName.values()) sortLocationCandidates(arr);
+  return { byId, byParent, byName };
+}
+
+function sceneNameInLocation(locationKey: string, sceneName: string): boolean {
+  const nameKey = sceneLocationKey(sceneName);
+  return !!nameKey && locationKey.includes(nameKey);
+}
+
+function bestMatchedChild(children: MemScene[], locationKey: string): MemScene | null {
+  const hits = children.filter(s => sceneNameInLocation(locationKey, s.name));
+  if (!hits.length) return null;
+  const bestLen = sceneLocationKey(hits[0].name).length;
+  const tied = hits.filter(s => sceneLocationKey(s.name).length === bestLen);
+  return tied.length === 1 ? tied[0] : null;
+}
+
 /**
- * 当前地点 ↔ Bối cảnh树的「权威定位」:返回当前所在节点 id(找不到返回 '')。
- * 注入端与Bối cảnh页**共用此函数**,杜绝两处分叉导致页面/提示词不一致。
+ * Resolve a free-form item location into the deepest scene node it names.
  *
- * 定位优先级:
- *  1. locationPath(AI 给的权威路径):精确命中树里某节点 → 用它;否则按**最长存在前缀**回退
- *     (path 比树更细时,停在能Xác nhận的那一级,如 ["杭州市","滨江区某老小区","302室屋内"] 树里
- *      只到 "302室屋内" 就用它,只到上级也接受)。
- *  2. 无 locationPath / 它在树里完全落空:退回按 location 字符串的**收紧模糊匹配**——
- *     仅比「本级名」和「完整路径串」,**不再拿单个祖先段去比**(那正是「302室门口」靠祖先
- *     "杭州市" 误命中、与同深度的「302室屋内」打平后抢赢的 bug 根因)。取命中里 path 最深者。
+ * The walk is deliberately top-down: match a root scene name first, then only
+ * inspect that root's children, repeating until no deeper direct child matches.
+ * This avoids treating a child location as if it also belonged to every ancestor
+ * or sibling whose name appears in the full text.
+ */
+export function resolveSceneLocationId(
+  scenes: MemScene[],
+  location: string | undefined,
+  index: SceneLocationIndex = buildSceneLocationIndex(scenes),
+): string {
+  const locationKey = sceneLocationKey(location);
+  if (!locationKey || !scenes.length) return '';
+
+  let cur = bestMatchedChild(index.byParent.get('') ?? [], locationKey);
+  if (cur) {
+    for (;;) {
+      const next = bestMatchedChild(index.byParent.get(cur.id) ?? [], locationKey);
+      if (!next) break;
+      cur = next;
+    }
+    return cur.id;
+  }
+
+  const candidates: MemScene[] = [];
+  for (const list of index.byName.values()) {
+    for (const s of list) {
+      if (sceneNameInLocation(locationKey, s.name)) candidates.push(s);
+    }
+  }
+  sortLocationCandidates(candidates);
+  if (!candidates.length) return '';
+  const bestLen = sceneLocationKey(candidates[0].name).length;
+  const tied = candidates.filter(s => sceneLocationKey(s.name).length === bestLen);
+  return tied.length === 1 ? tied[0].id : '';
+}
+
+function scenePathStartsWith(path: string[], prefix: string[]): boolean {
+  return prefix.length > 0
+    && prefix.length <= path.length
+    && prefix.every((seg, i) => norm(seg) === norm(path[i]));
+}
+
+export function itemReachableAtScene(
+  scenes: MemScene[],
+  itemLoc: string | undefined,
+  current: MemScene | null,
+  here = '',
+  index: SceneLocationIndex = buildSceneLocationIndex(scenes),
+): boolean {
+  if (!current) return sceneNameReachable(itemLoc, here);
+  const itemSceneId = resolveSceneLocationId(scenes, itemLoc, index);
+  const itemScene = itemSceneId ? index.byId.get(itemSceneId) : null;
+  if (!itemScene) return false;
+  return scenePathStartsWith(current.path, itemScene.path);
+}
+
+/**
+ * 当前地点 ↔ 场景树的「权威定位」:返回当前所在节点 id(找不到返回 '')。
+ * 注入端与场景页**共用此函数**,杜绝两处分叉导致页面/提示词不一致。
  */
 export function findCurrentSceneId(scenes: MemScene[], here: string, locationPath?: string[]): string {
   const byId = new Map(scenes.map(s => [s.id, s]));
@@ -176,7 +651,7 @@ export function planContentById(planIdStr: string): string {
   if (!chat) return '';
   for (let i = 0; i < chat.length; i++) {
     const lf = getLeaf(chat[i]);
-    if (lf?.id === leafId) return lf.delta?.plans?.add?.[addIdx]?.content?.trim() ?? '';
+    if (lf?.id === leafId) return scalarText(lf.delta?.plans?.add?.[addIdx]?.content);
   }
   return '';
 }
@@ -265,7 +740,31 @@ function applyNpcState(n: { outfit?: string; condition?: string; important?: boo
 }
 
 /**
- * 逐级 upsert 一mụcBối cảnh路径到派生Bối cảnh树。
+ * 把 delta 里的年龄施加到 NPC/主角上。关键:**锚点由系统盖,AI 不填**——
+ * delta 带 age 而无 ageTime 时,锚点取该叶子的故事内时间(storyTime),
+ * 之后注入/展示按「锚点→当前时间」推算,时间跳跃自动长岁。
+ * ageTime 单独出现时也采纳(手动 op / carryover 种子回填锚点用)。add 与 update 同样覆盖。
+ */
+function applyAge(n: { age?: string; ageTime?: string }, src: { age?: string; ageTime?: string }, storyTime: string): void {
+  if (typeof src.age === 'string') {
+    const a = src.age.trim();
+    n.age = a || undefined;
+    n.ageTime = a ? (src.ageTime?.trim() || storyTime || undefined) : undefined;
+  } else if (typeof src.ageTime === 'string') {
+    n.ageTime = src.ageTime.trim() || undefined;
+  }
+}
+
+/** 主角档案是纯覆盖快照;空字符串表示清除旧值。年龄走锚点机制(applyAge)。 */
+function applyProtagonistState(target: BaibaiMemory['protagonist'], src: ProtagonistDelta, storyTime: string): void {
+  for (const key of ['gender', 'identity', 'appearance', 'outfit', 'condition'] as const) {
+    if (typeof src[key] === 'string') target[key] = src[key]!.trim() || undefined;
+  }
+  applyAge(target, src, storyTime);
+}
+
+/**
+ * 逐级 upsert 一条场景路径到派生场景树。
  * 遍历 path 的每个前缀确保每级节点存在(缺则创建,父 id 由上一级前缀算出);
  * 仅**最末级**节点采用 desc(setDesc 为真=update 覆盖;否则 add 仅在原本无描述时补)。
  * 父子关系由Xác nhận性 id 隐式成立,无需 childIds。
@@ -342,29 +841,49 @@ function reparentScenePath(mem: BaibaiMemory, r: SceneReparent, t: number): void
     });
   }
 
-  // 平移子树:旧前缀 fromId → 新前缀 newId,旧路径 from → 新路径 to
+  // 平移子树:旧路径前缀 from → 新路径前缀 to。
+  // 历史版本会把同一叶子里的 add 全部排在 reparent 前执行：用户先改名、再在新名下添加子地点时，
+  // add 会提前隐式建出目标节点，旧实现随后又把源节点直接改成相同 id，制造两个同 id 的场景。
+  // 这里按目标 id 逐节点合并，既修复旧聊天的派生结果，也防止任何畸形 delta 再造重复 id。
   const childPrefix = `${fromId}/`;
-  const newParentId = to.length > 1 ? sceneId(to.slice(0, to.length - 1)) : '';
-  const newName = to[to.length - 1];
-  for (const s of mem.scenes) {
-    if (s.id === fromId) {
-      s.id = newId;
-      s.path = [...to];
-      s.name = newName;
-      s.parentId = newParentId;
-      // descs 若给了该节点新名的描述,顺带更新(支持「改父同时改描述」);否则保留原描述
-      const d = r.descs?.[newName]?.trim();
-      if (d) s.desc = d;
-      s.updatedAt = t;
-    } else if (s.id.startsWith(childPrefix)) {
-      // 后代:把路径前 from.length 段替换成 to,其余保留
-      const tail = s.path.slice(from.length);
-      s.path = [...to, ...tail];
-      s.id = sceneId(s.path);
-      s.parentId = sceneId(s.path.slice(0, s.path.length - 1));
-      s.updatedAt = t;
+  const moving = mem.scenes
+    .filter(s => s.id === fromId || s.id.startsWith(childPrefix))
+    .map(s => ({ scene: s, oldPath: [...s.path] }))
+    .sort((a, b) => a.oldPath.length - b.oldPath.length);
+  const movingSet = new Set(moving.map(x => x.scene));
+  const claimed = new Map<string, MemScene>();
+  const mergedAway = new Set<MemScene>();
+  const rootDesc = r.descs?.[to[to.length - 1]]?.trim();
+
+  for (const entry of moving) {
+    const tail = entry.oldPath.slice(from.length);
+    const targetPath = [...to, ...tail];
+    const targetId = sceneId(targetPath);
+    const existing = claimed.get(targetId)
+      ?? mem.scenes.find(s => !movingSet.has(s) && s.id === targetId);
+
+    if (existing) {
+      // 目标已有节点：合并而非再造同 id。显式改名描述优先；否则只用源描述补目标空值。
+      if (!tail.length && rootDesc) existing.desc = rootDesc;
+      else if (!existing.desc && entry.scene.desc) existing.desc = entry.scene.desc;
+      existing.createdAt = Math.min(existing.createdAt, entry.scene.createdAt);
+      existing.updatedAt = t;
+      claimed.set(targetId, existing);
+      mergedAway.add(entry.scene);
+      continue;
     }
+
+    const s = entry.scene;
+    s.id = targetId;
+    s.path = targetPath;
+    s.name = targetPath[targetPath.length - 1];
+    s.parentId = targetPath.length > 1 ? sceneId(targetPath.slice(0, -1)) : '';
+    if (!tail.length && rootDesc) s.desc = rootDesc;
+    s.updatedAt = t;
+    claimed.set(targetId, s);
   }
+
+  if (mergedAway.size) mem.scenes = mem.scenes.filter(s => !mergedAway.has(s));
 }
 
 /* ============ 自定义Biến số:JSON 树 + 路径命令(仿 MVU) ============ */
@@ -613,6 +1132,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
   const log = (kind: ItemLogEntry['kind'], name: string, from?: number, to?: number): void => {
     mem.itemLog.push({ name, kind, from, to, time: logTime });
   };
+  d = cleanStoredDelta(d);
 
   // 覆盖型:空串忽略
   if (typeof d.time === 'string' && d.time.trim()) mem.state.time = d.time.trim();
@@ -625,6 +1145,14 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     // 少见:只更新 path 不动 location(手动Bối cảnh);采用或清空
     const lp = normScenePath(d.locationPath);
     mem.state.locationPath = lp.length ? lp : undefined;
+  }
+  if (d.protagonist) applyProtagonistState(mem.protagonist, d.protagonist, logTime || mem.state.time);
+
+  // 局势卡:undefined=不动;null=清空;对象=整卡覆盖,并盖上本叶子的故事内时间
+  if (d.sceneFocus !== undefined) {
+    mem.state.sceneFocus = d.sceneFocus
+      ? { ...d.sceneFocus, updatedTime: logTime || mem.state.time || undefined }
+      : null;
   }
 
   // Vật phẩm(一切计数:add 默认 +1,带符号累加,数量 ≤0 自动移除)
@@ -690,25 +1218,39 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     }
   }
 
-  // Bối cảnh / 地点。施加序:add → update → reparent → remove
-  // (reparent 在 add 之后,保证被引用节点已存在;remove 最后,避免移动刚被删的节点)。
+  // 场景 / 地点。旧的 AI/历史分桶保持 add → update → reparent → remove，确保向后兼容；
+  // 新版 UI 手动操作统一写入 ops，并在旧分桶之后严格按用户操作顺序重放。
   if (d.scenes) {
     for (const a of d.scenes.add ?? []) upsertScenePath(mem, a.path, a.desc, false, t);
     for (const u of d.scenes.update ?? []) upsertScenePath(mem, u.path, u.desc, true, t);
     for (const r of d.scenes.reparent ?? []) reparentScenePath(mem, r, t);
     for (const p of d.scenes.remove ?? []) removeScenePath(mem, p);
+    for (const op of d.scenes.ops ?? []) {
+      if (op.op === 'add') upsertScenePath(mem, op.path, op.desc, false, t);
+      else if (op.op === 'update') upsertScenePath(mem, op.path, op.desc, true, t);
+      else if (op.op === 'reparent') reparentScenePath(mem, op, t);
+      else removeScenePath(mem, op.path);
+    }
   }
 
   // NPC(指令型:add 新登场 / update 改身份位置 / remove 退场)。施加序:add → update → remove。
+  // update 对不存在的名字按 upsert 创建,兼容迁移后名册为空、但后续摘要误产 update 的历史数据。
   if (d.npcs) {
+    // 年龄锚点用「本叶子的故事内时间」;叶子无时间则退当前状态时间(delta.time 已在上方生效)
+    const npcTime = logTime || mem.state.time;
     for (const add of d.npcs.add ?? []) {
       if (!add?.name?.trim()) continue;
       const id = npcId(add.name);
       const ex = mem.npcs.find(n => n.id === id);
       if (ex) {
-        // 已存在:档案层(title/desc/性格)add 视作补全(仅填空,不覆盖既有);
+        // 已存在:档案层(gender/title/desc/性格/关系)add 视作补全(仅填空,不覆盖既有);
         // 即时层(outfit/condition/important)仍直接覆盖(它本就是当前快照),再施加位置。
+        // 年龄同为「仅填空」:重复 add 多是复述旧信息,若覆盖会把锚点错误刷新到当前时间(冻龄);
+        // 真正的年龄变化(过生日/纠正)走 update。
         if (add.gender && !ex.gender) ex.gender = add.gender.trim();
+        if (add.age && !ex.age) applyAge(ex, add, npcTime);
+        if (add.relation && !ex.relation) ex.relation = add.relation.trim();
+        if (add.ties && !ex.ties) ex.ties = add.ties.trim();
         if (add.title && !ex.title) ex.title = add.title.trim();
         if (add.desc && !ex.desc) ex.desc = add.desc.trim();
         if (add.personality && !ex.personality) ex.personality = add.personality.trim();
@@ -720,12 +1262,15 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
           id,
           name: add.name.trim(),
           gender: add.gender?.trim() || undefined,
+          relation: add.relation?.trim() || undefined,
+          ties: add.ties?.trim() || undefined,
           title: add.title?.trim() || undefined,
           desc: add.desc?.trim() || undefined,
           personality: add.personality?.trim() || undefined,
           createdAt: t,
           updatedAt: t,
         };
+        applyAge(npc, add, npcTime);
         applyNpcState(npc, add);
         applyNpcPlacement(npc, add);
         mem.npcs.push(npc);
@@ -733,9 +1278,27 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     }
     for (const upd of d.npcs.update ?? []) {
       if (!upd?.name?.trim()) continue;
-      const n = mem.npcs.find(x => x.id === npcId(upd.name));
-      if (!n) continue;
+      const id = npcId(upd.name);
+      let n = mem.npcs.find(x => x.id === id);
+      if (!n) {
+        n = {
+          id,
+          name: upd.name.trim(),
+          gender: upd.gender?.trim() || undefined,
+          relation: upd.relation?.trim() || undefined,
+          ties: upd.ties?.trim() || undefined,
+          title: upd.title?.trim() || undefined,
+          desc: upd.desc?.trim() || undefined,
+          personality: upd.personality?.trim() || undefined,
+          createdAt: t,
+          updatedAt: t,
+        };
+        mem.npcs.push(n);
+      }
       if (upd.gender) n.gender = upd.gender.trim();
+      applyAge(n, upd, npcTime); // 年龄覆盖 + 锚点自动刷新(过生日/纠正)
+      if (upd.relation) n.relation = upd.relation.trim();
+      if (upd.ties) n.ties = upd.ties.trim();
       if (upd.title) n.title = upd.title.trim();
       if (upd.desc) n.desc = upd.desc.trim();
       if (upd.personality) n.personality = upd.personality.trim();
@@ -794,7 +1357,50 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
     }
   }
 
-  // 自定义Biến số:按顺序把本楼路径命令施加到 JSON 状态
+  // 生活小档案:add(去重)→ update → archive → remove。id 确定性:detail:${leafId}#序号,重放幂等
+  if (d.lifeDetails) {
+    (d.lifeDetails.add ?? []).forEach((add, i) => {
+      const text = add.text?.trim();
+      if (!text) return;
+      // 同规范化文本已存在 → 不产生重复行;但把新带的 topics/anchors/until 合并进既有条(补充信息不丢)
+      const dup = mem.lifeDetails.find(x => normalizeLifeDetailText(x.text) === normalizeLifeDetailText(text));
+      if (dup) {
+        if (add.topics?.length) dup.topics = add.topics.slice(0, 3);
+        if (add.anchors?.length) dup.anchors = add.anchors.slice(0, 5);
+        if (add.until?.trim()) dup.until = add.until.trim();
+        return;
+      }
+      mem.lifeDetails.push({
+        id: detailId(leaf.id, i),
+        text,
+        topics: (add.topics ?? []).slice(0, 3),
+        anchors: (add.anchors ?? []).slice(0, 5),
+        tier: 'active',
+        until: add.until?.trim() || undefined,
+        createdTime: logTime || undefined,
+        createdAt: t,
+      });
+    });
+    for (const upd of d.lifeDetails.update ?? []) {
+      const det = mem.lifeDetails.find(x => x.id === upd.id);
+      if (!det) continue;
+      if (upd.text?.trim()) det.text = upd.text.trim();
+      if (upd.topics) det.topics = upd.topics.slice(0, 3);
+      if (upd.anchors) det.anchors = upd.anchors.slice(0, 5);
+      if (upd.until !== undefined) det.until = upd.until.trim() || undefined; // 空串=清除时效
+      if (upd.tier) det.tier = upd.tier;
+    }
+    for (const id of d.lifeDetails.archive ?? []) {
+      const det = mem.lifeDetails.find(x => x.id === id);
+      if (det) det.tier = 'archive';
+    }
+    for (const id of d.lifeDetails.remove ?? []) {
+      const idx = mem.lifeDetails.findIndex(x => x.id === id);
+      if (idx >= 0) mem.lifeDetails.splice(idx, 1);
+    }
+  }
+
+  // 自定义变量:按顺序把本楼路径命令施加到 JSON 状态
   if (d.varOps?.length) applyVarOps(mem.vars, d.varOps);
 }
 
@@ -807,23 +1413,23 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
 export function deriveMemory(
   chat: STMessage[] | null,
   upToExclusive?: number,
-): Pick<BaibaiMemory, 'state' | 'items' | 'plans' | 'scenes' | 'npcs' | 'itemLog' | 'vars'> {
+): Pick<BaibaiMemory, 'state' | 'protagonist' | 'items' | 'plans' | 'scenes' | 'npcs' | 'itemLog' | 'lifeDetails' | 'vars'> {
   const mem = createEmptyMemory();
   // Biến số从三层合并模板起算(无 chat 也返回初始状态);seed 时展开模板里的 ST 宏({{user}} 等)
   mem.vars = expandVarMacros(mergeTemplates(memory.varTemplates));
-  if (!chat) return { state: mem.state, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, vars: mem.vars };
+  if (!chat) return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
   const end = typeof upToExclusive === 'number' ? Math.min(upToExclusive, chat.length) : chat.length;
   for (let i = 0; i < end; i++) {
     if (chat[i]?.extra?.bbs_omit) continue; // 番外楼:不参与派生重放
     if (!leafValid(chat[i])) continue;
     const leaf = getLeaf(chat[i])!;
     // 日志用「故事内时间」:结束时间优先(本段最后时刻),缺则起始,再缺旧 timeLabel,最后空串
-    const time = leaf.timeEnd?.trim() || leaf.timeStart?.trim() || leaf.timeLabel?.trim() || '';
+    const time = optText(leaf.timeEnd) || optText(leaf.timeStart) || optText(leaf.timeLabel) || '';
     applyStoredDeltaTo(mem, leaf.delta, { id: leaf.id, createdAt: leaf.createdAt, time });
   }
   // 只留最近若干mục变动(注入/喂模型够用即可,省 token)
   if (mem.itemLog.length > ITEM_LOG_KEEP) mem.itemLog = mem.itemLog.slice(-ITEM_LOG_KEEP);
-  return { state: mem.state, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, vars: mem.vars };
+  return { state: mem.state, protagonist: mem.protagonist, items: mem.items, plans: mem.plans, scenes: mem.scenes, npcs: mem.npcs, itemLog: mem.itemLog, lifeDetails: mem.lifeDetails, vars: mem.vars };
 }
 
 /** 变动日志保留的最近mục数(注入与喂Tóm tắt共用)。 */
@@ -890,7 +1496,7 @@ export function syncItemLogFromMessage(index: number): boolean {
 
   // 该楼之前的Vật phẩm状态(用于把 delta 渲染成与正文同口径的旁注做比对)
   const prior = deriveMemory(chat, index).items;
-  const time = leaf.timeEnd?.trim() || leaf.timeStart?.trim() || leaf.timeLabel?.trim() || '';
+  const time = optText(leaf.timeEnd) || optText(leaf.timeStart) || optText(leaf.timeLabel) || '';
   const currentInline = fmtItemLogInline(itemChangesOf(leaf.delta, prior, time));
 
   const tagText = readItemsTagText(chat[index].mes); // null = 无块
@@ -919,8 +1525,10 @@ export function syncItemLogFromMessage(index: number): boolean {
   chat[index].extra = { ...(chat[index].extra ?? {}), bbs_leaf: leaf };
 
   // 正文旁注重写成规范格式(用规范化后的 delta 重新渲染)
-  const canonical = fmtItemLogInline(itemChangesOf(leaf.delta, prior, time));
-  setMessageText(chat[index], writeItemLogTag(chat[index].mes, canonical));
+  if (!apiSettings.summaryOnlyMode) {
+    const canonical = fmtItemLogInline(itemChangesOf(leaf.delta, prior, time));
+    setMessageText(chat[index], writeItemLogTag(chat[index].mes, canonical));
+  }
 
   recomputeDerived();
   pruneBrokenComps();
@@ -948,97 +1556,75 @@ function parseShortRef(ref: string): number | null {
  * 把 AI 返回的 SummaryDelta 固化成可持久化的 StoredDelta。
  * 关键:plans.resolve 的运行期短序号(p1/p2…)按 openPlansOrdered 翻译成**稳定 plan id**。
  */
-export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: string }[]): StoredDelta {
+export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: string }[], lifeDetailsOrdered: { id: string }[] = []): StoredDelta {
   const out: StoredDelta = {};
-  if (typeof delta.time === 'string' && delta.time.trim()) out.time = delta.time.trim();
-  if (typeof delta.location === 'string' && delta.location.trim()) out.location = delta.location.trim();
-  // 权威定位路径:规范化后非空才固化(只有给了 location 才有意义,但不强制——手动Bối cảnh可单独给)
-  const lp = normScenePath(delta.locationPath);
+  const time = optText(delta.time);
+  const location = optText(delta.location);
+  if (time) out.time = time;
+  if (location) out.location = location;
+  // 权威定位路径:规范化后非空才固化(只有给了 location 才有意义,但不强制——手动场景可单独给)
+  const lp = cleanPath(delta.locationPath);
   if (lp.length) out.locationPath = lp;
+  const sceneFocus = cleanSceneFocus(delta.sceneFocus);
+  if (sceneFocus !== undefined) out.sceneFocus = sceneFocus;
+  const protagonist = cleanProtagonistDelta(delta.protagonist);
+  if (protagonist) out.protagonist = protagonist;
 
-  if (delta.items) {
+  if (isRecord(delta.items)) {
     const items: NonNullable<StoredDelta['items']> = {};
-    if (delta.items.add?.length) items.add = delta.items.add;
-    if (delta.items.update?.length) items.update = delta.items.update;
-    if (delta.items.remove?.length) items.remove = delta.items.remove;
+    const add = cleanItemList(delta.items.add);
+    const update = cleanItemList(delta.items.update);
+    const remove = cleanTextList(delta.items.remove, ['name', 'item', 'id']);
+    if (add.length) items.add = add;
+    if (update.length) items.update = update;
+    if (remove.length) items.remove = remove;
     if (Object.keys(items).length) out.items = items;
   }
 
-  if (delta.scenes) {
-    // 规范化路径;「desc 必填」:add/update 缺描述的mục目丢弃(写不出描述=不值得记)。
-    const clean = (arr?: SceneDelta[]): SceneDelta[] =>
-      (arr ?? [])
-        .map(s => ({ path: normScenePath(s.path), desc: s.desc?.trim() || undefined }))
-        .filter(s => s.path.length && s.desc); // 无 path 或无 desc → 丢弃
-    const cleanReparent = (arr?: SceneReparent[]): SceneReparent[] =>
-      (arr ?? [])
-        .map(r => {
-          const node = normScenePath(r.node);
-          const newPath = normScenePath(r.newPath);
-          const descs: Record<string, string> = {};
-          for (const [k, v] of Object.entries(r.descs ?? {})) {
-            const key = String(k).trim();
-            const val = String(v ?? '').trim();
-            if (key && val) descs[key] = val;
-          }
-          return { node, newPath, descs };
-        })
-        .filter(r => r.node.length && r.newPath.length);
+  if (isRecord(delta.scenes)) {
+    // 规范化路径;「desc 必填」:add/update 缺描述的条目丢弃(写不出描述=不值得记)。
     const scenes: NonNullable<StoredDelta['scenes']> = {};
-    const add = clean(delta.scenes.add);
-    const update = clean(delta.scenes.update);
-    const reparent = cleanReparent(delta.scenes.reparent);
+    const add = cleanSceneList(delta.scenes.add);
+    const update = cleanSceneList(delta.scenes.update);
+    const reparent = cleanSceneReparentList(delta.scenes.reparent);
     if (add.length) scenes.add = add;
     if (update.length) scenes.update = update;
     if (reparent.length) scenes.reparent = reparent;
     if (Object.keys(scenes).length) out.scenes = scenes;
   }
 
-  if (delta.npcs) {
+  if (isRecord(delta.npcs)) {
     // 规范化:add/update 必须有名字才保留(无名 NPC 不记)
-    const clean = (arr?: NpcDelta[]): NpcDelta[] =>
-      (arr ?? [])
-        .map(n => ({
-          name: String(n.name ?? '').trim(),
-          gender: n.gender?.trim() || undefined,
-          title: n.title?.trim() || undefined,
-          desc: n.desc?.trim() || undefined,
-          personality: n.personality?.trim() || undefined,
-          outfit: n.outfit?.trim() || undefined,
-          condition: n.condition?.trim() || undefined,
-          important: typeof n.important === 'boolean' ? n.important : undefined,
-          follow: typeof n.follow === 'boolean' ? n.follow : undefined,
-          location: n.location?.trim() || undefined,
-        }))
-        .filter(n => n.name);
     const npcs: NonNullable<StoredDelta['npcs']> = {};
-    const add = clean(delta.npcs.add);
-    const update = clean(delta.npcs.update);
-    const remove = (delta.npcs.remove ?? []).map(s => String(s ?? '').trim()).filter(Boolean);
+    const add = cleanNpcList(delta.npcs.add);
+    const update = cleanNpcList(delta.npcs.update);
+    const remove = cleanTextList(delta.npcs.remove, ['name', 'npc', 'id']);
     if (add.length) npcs.add = add;
     if (update.length) npcs.update = update;
     if (remove.length) npcs.remove = remove;
     if (Object.keys(npcs).length) out.npcs = npcs;
   }
 
-  if (delta.plans) {
+  if (isRecord(delta.plans)) {
     const plans: NonNullable<StoredDelta['plans']> = {};
-    if (delta.plans.add?.length) plans.add = delta.plans.add;
-    if (delta.plans.resolve?.length) {
+    const add = cleanPlanAddList(delta.plans.add);
+    if (add.length) plans.add = add;
+    if (arr(delta.plans.resolve).length) {
       const out: PlanResolveItem[] = [];
-      for (const ref of delta.plans.resolve) {
+      for (const ref of arr(delta.plans.resolve)) {
         // 短序号可能是裸字符串 "p2" 或带结局的对象 { id:"p2", outcome, reason }
-        const shortRef = typeof ref === 'string' ? ref : ref.id;
+        const shortRef = namedText(ref, ['id', 'ref', 'planId']);
         const n = parseShortRef(shortRef);
         if (n === null) continue;
         const target = openPlansOrdered[n - 1];
         if (!target) continue;
-        if (typeof ref === 'string') {
+        if (!isRecord(ref)) {
           out.push(target.id); // 旧格式:只翻译成稳定 id
         } else {
           const entry: PlanResolveItem = { id: target.id };
           if (ref.outcome === 'done' || ref.outcome === 'cancelled' || ref.outcome === 'failed') entry.outcome = ref.outcome;
-          if (typeof ref.reason === 'string' && ref.reason.trim()) entry.reason = ref.reason.trim();
+          const reason = optText(ref.reason);
+          if (reason) entry.reason = reason;
           out.push(entry);
         }
       }
@@ -1047,7 +1633,38 @@ export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: strin
     if (Object.keys(plans).length) out.plans = plans;
   }
 
-  if (delta.vars?.length) {
+  if (isRecord(delta.lifeDetails)) {
+    // 短序号 d1/d2… 按「提示词里展示的当前档案顺序」翻译成稳定 id;已是 detail: 稳定 id 的原样保留
+    const resolveDetailRef = (ref: unknown): string | null => {
+      const t = namedText(ref, ['id', 'ref', 'detailId']);
+      if (!t) return null;
+      if (t.startsWith('detail:')) return t;
+      const m = t.match(/^d(\d+)$/i);
+      if (!m) return null;
+      const target = lifeDetailsOrdered[Number(m[1]) - 1];
+      return target?.id ?? null;
+    };
+    const lifeDetails: NonNullable<StoredDelta['lifeDetails']> = {};
+    const add = cleanLifeDetailAddList(delta.lifeDetails.add);
+    if (add.length) lifeDetails.add = add;
+    const update = cleanLifeDetailUpdateList(delta.lifeDetails.update)
+      .map(u => {
+        const id = resolveDetailRef(u.id);
+        // AI 路径剥离 tier:层级是手动投放控制,prompt 从未提供该字段;幻觉输出不得绕过「置顶手动专属」
+        if (!id) return null;
+        const { tier: _tier, ...rest } = u;
+        return { ...rest, id };
+      })
+      .filter((u): u is LifeDetailUpdate & { tier?: 'pinned' | 'active' | 'archive' } => !!u);
+    if (update.length) lifeDetails.update = update;
+    const archive = arr(delta.lifeDetails.archive).map(resolveDetailRef).filter((x): x is string => !!x);
+    if (archive.length) lifeDetails.archive = archive;
+    const remove = arr(delta.lifeDetails.remove).map(resolveDetailRef).filter((x): x is string => !!x);
+    if (remove.length) lifeDetails.remove = remove;
+    if (Object.keys(lifeDetails).length) out.lifeDetails = lifeDetails;
+  }
+
+  if (Array.isArray(delta.vars) && delta.vars.length) {
     const ops = finalizeVarOps(delta.vars);
     if (ops.length) out.varOps = ops;
   }
@@ -1070,6 +1687,9 @@ export function addSummary(
     timeEnd: s.timeEnd,
     timeLabel: s.timeLabel,
     childIds: s.childIds ?? [],
+    imported: s.imported,
+    importedFloorStart: s.importedFloorStart,
+    importedFloorEnd: s.importedFloorEnd,
   };
   memory.summaries.push(rec);
   saveMemory();
@@ -1091,16 +1711,29 @@ export function latestLeaf(): { index: number; leaf: LeafExtra } | null {
  * 把一段手动 op 合并进「最新有效叶子」的 delta,改内存 extra → 重算 + 落盘(chat 文件)。
  * 无有效叶子时返回 false(页面据此禁用手动添加)。
  * resolve/reopen 互斥去重:对同一 plan,后一次操作覆盖前一次(同叶子内 last-write-wins)。
- * 不改 srcHash(锚定的是正文,不是 delta)→ 不影响 leafValid。
+ * 只改 delta,不改变叶子的结构与 swipe 归属,故不影响 leafValid。
  */
 export function appendOpToLatestLeaf(op: StoredDelta): boolean {
   const found = latestLeaf();
   if (!found) return false;
   const { index, leaf } = found;
+  const chat = getContext()!.chat;
   const d: StoredDelta = (leaf.delta ??= {});
+  let changed = false;
 
+  if (op.protagonist) {
+    d.protagonist = mergeProtagonistDelta(d.protagonist, op.protagonist);
+    changed = true;
+  }
+  if (op.sceneFocus !== undefined) {
+    d.sceneFocus = op.sceneFocus
+      ? { ...op.sceneFocus, participants: [...op.sceneFocus.participants] }
+      : null;
+    changed = true;
+  }
   if (op.items) {
-    // 关键:同名Vật phẩm在 add/update 与 remove 之间必须互斥(跨桶抵消),否则改名(remove旧+add新)
+    if (op.items.add?.length || op.items.update?.length || op.items.remove?.length) changed = true;
+    // 关键:同名物品在 add/update 与 remove 之间必须互斥(跨桶抵消),否则改名(remove旧+add新)
     // 往返会让 remove 桶残留旧名,而重放固定按 add→update→remove 分组——最后的 remove 会把刚
     // add 回来的同名Vật phẩm删掉(Vật phẩm离奇消失)。add 桶内仍保留 push 累加,不动「手动+1」语义。
     const di = (d.items ??= {});
@@ -1124,7 +1757,8 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
     if (di.remove && !di.remove.length) delete di.remove;
   }
   if (op.npcs) {
-    // 与Vật phẩm同款跨桶互斥:同名 NPC 在 add/update 与 remove 之间不能并存,
+    if (op.npcs.add?.length || op.npcs.update?.length || op.npcs.remove?.length) changed = true;
+    // 与物品同款跨桶互斥:同名 NPC 在 add/update 与 remove 之间不能并存,
     // 否则改名(remove旧+add新)往返会让 remove 桶残留旧名,重放按 add→update→remove 把刚 add 的删掉。
     const dn = (d.npcs ??= {});
     for (const name of op.npcs.remove ?? []) {
@@ -1146,13 +1780,22 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
     if (dn.remove && !dn.remove.length) delete dn.remove;
   }
   if (op.scenes) {
+    if (
+      op.scenes.add?.length
+      || op.scenes.update?.length
+      || op.scenes.reparent?.length
+      || op.scenes.remove?.length
+      || op.scenes.ops?.length
+    ) changed = true;
     const ds = (d.scenes ??= {});
     if (op.scenes.add?.length) (ds.add ??= []).push(...op.scenes.add);
     if (op.scenes.update?.length) (ds.update ??= []).push(...op.scenes.update);
     if (op.scenes.reparent?.length) (ds.reparent ??= []).push(...op.scenes.reparent);
     if (op.scenes.remove?.length) (ds.remove ??= []).push(...op.scenes.remove);
+    if (op.scenes.ops?.length) (ds.ops ??= []).push(...op.scenes.ops);
   }
   if (op.plans) {
+    if (op.plans.add?.length || op.plans.resolve?.length || op.plans.remove?.length || op.plans.reopen?.length) changed = true;
     const dp = (d.plans ??= {});
     if (op.plans.add?.length) (dp.add ??= []).push(...op.plans.add);
     for (const r of op.plans.resolve ?? []) {
@@ -1168,13 +1811,19 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
       (dp.remove ??= []).push(id);
     }
   }
+  const existingLifeDetails = op.lifeDetails?.add?.length
+    ? deriveMemory(chat, index).lifeDetails
+    : undefined;
+  if (mergeLifeDetailsOp(d, op.lifeDetails, { leafId: leaf.id, existingDetails: existingLifeDetails })) changed = true;
   if (op.varOps?.length) {
     // 追加本次命令到最新叶子(按顺序,后施加者覆盖前者)
     (d.varOps ??= []).push(...op.varOps);
+    changed = true;
   }
 
+  if (!changed) return false;
+
   // 重设 extra 引用以确保持久化带上改动
-  const chat = getContext()!.chat;
   chat[index].extra = { ...(chat[index].extra ?? {}), bbs_leaf: leaf };
 
   recomputeDerived();
@@ -1190,6 +1839,29 @@ export function appendOpToLatestLeaf(op: StoredDelta): boolean {
  */
 export function setVarsRoot(newJson: Record<string, JsonValue>): boolean {
   return appendOpToLatestLeaf({ varOps: [{ op: 'set', path: '', value: newJson }] });
+}
+
+/** 手动覆盖主角当前档案。空字符串会清除对应旧值。 */
+export function setProtagonist(patch: ProtagonistDelta): boolean {
+  const clean = cleanProtagonistDelta(patch);
+  return clean ? appendOpToLatestLeaf({ protagonist: clean }) : false;
+}
+
+/** 手动添加一条生活细节(挂在最新叶子;新条目进 active 层)。无有效叶子时返回 false。 */
+export function addLifeDetail(input: LifeDetailAdd): boolean {
+  const clean = cleanLifeDetailAdd(input);
+  return clean ? appendOpToLatestLeaf({ lifeDetails: { add: [clean] } }) : false;
+}
+
+/** 手动更新一条生活细节(文案/标签/时效/层级)。置顶/沉降/恢复都走这里。无有效叶子时返回 false。 */
+export function updateLifeDetail(id: string, patch: Omit<LifeDetailUpdate, 'id'> & { tier?: 'pinned' | 'active' | 'archive' }): boolean {
+  const clean = cleanLifeDetailUpdate({ ...patch, id });
+  return clean ? appendOpToLatestLeaf({ lifeDetails: { update: [clean] } }) : false;
+}
+
+/** 手动删除一条生活细节。无有效叶子时返回 false。 */
+export function removeLifeDetail(id: string): boolean {
+  return appendOpToLatestLeaf({ lifeDetails: { remove: [id] } });
 }
 
 /**
@@ -1239,6 +1911,10 @@ export function editItem(
 export function upsertNpc(
   fields: {
     name: string;
+    gender?: string;
+    age?: string;
+    relation?: string;
+    ties?: string;
     title?: string;
     desc?: string;
     personality?: string;
@@ -1256,6 +1932,9 @@ export function upsertNpc(
       add: [{
         name,
         gender: fields.gender?.trim() || undefined,
+        age: fields.age?.trim() || undefined,
+        relation: fields.relation?.trim() || undefined,
+        ties: fields.ties?.trim() || undefined,
         title: fields.title?.trim() || undefined,
         desc: fields.desc?.trim() || undefined,
         personality: fields.personality?.trim() || undefined,
@@ -1281,6 +1960,9 @@ export function editNpc(
   patch: {
     name?: string;
     gender?: string;
+    age?: string;
+    relation?: string;
+    ties?: string;
     title?: string;
     desc?: string;
     personality?: string;
@@ -1293,6 +1975,8 @@ export function editNpc(
 ): boolean {
   const newName = patch.name?.trim() || oldName;
   const gender = patch.gender?.trim() || undefined;
+  const relation = patch.relation?.trim() || undefined;
+  const ties = patch.ties?.trim() || undefined;
   const title = patch.title?.trim() || undefined;
   const desc = patch.desc?.trim() || undefined;
   const personality = patch.personality?.trim() || undefined;
@@ -1305,7 +1989,12 @@ export function editNpc(
   const condition = patch.condition !== undefined ? (patch.condition.trim() || undefined) : prev?.condition;
   const important = patch.important !== undefined ? patch.important : prev?.important;
 
-  const fields = { gender, title, desc, personality, outfit, condition, important, follow, location };
+  // 年龄:值没变(或未提供)时必须连旧锚点一起带上,否则重放会把锚点错误刷新到本叶子时间(等于冻龄);
+  // 用户真改了年龄才留空 ageTime,让重放盖上当前故事时间作新锚点。
+  const age = patch.age !== undefined ? (patch.age.trim() || undefined) : prev?.age;
+  const ageTime = age && age === prev?.age ? prev?.ageTime : undefined;
+
+  const fields = { gender, age, ageTime, relation, ties, title, desc, personality, outfit, condition, important, follow, location };
   if (norm(newName) !== norm(oldName)) {
     return appendOpToLatestLeaf({
       npcs: { remove: [oldName], add: [{ name: newName, ...fields }] },
@@ -1346,14 +2035,14 @@ export function removeNpc(name: string): boolean {
 export function upsertScene(path: string[], desc?: string): boolean {
   const clean = normScenePath(path);
   if (!clean.length) return false;
-  return appendOpToLatestLeaf({ scenes: { add: [{ path: clean, desc: desc?.trim() || undefined }] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'add', path: clean, desc: desc?.trim() || undefined }] } });
 }
 
 /** 手动更新一个地点的描述(覆盖)。 */
 export function editSceneDesc(path: string[], desc: string): boolean {
   const clean = normScenePath(path);
   if (!clean.length) return false;
-  return appendOpToLatestLeaf({ scenes: { update: [{ path: clean, desc: desc.trim() || undefined }] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'update', path: clean, desc: desc.trim() || undefined }] } });
 }
 
 /**
@@ -1370,7 +2059,7 @@ export function renameScene(oldPath: string[], newName: string, desc?: string): 
   }
   const newPath = [...clean.slice(0, -1), nm];
   const descs = desc?.trim() ? { [nm]: desc.trim() } : undefined;
-  return appendOpToLatestLeaf({ scenes: { reparent: [{ node: clean, newPath, descs }] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'reparent', node: clean, newPath, descs }] } });
 }
 
 /**
@@ -1384,14 +2073,14 @@ export function reparentScene(nodePath: string[], newPath: string[], descs?: Rec
   const to = normScenePath(newPath);
   if (!node.length || !to.length) return false;
   if (sceneId(to) === sceneId(node)) return false; // 路径没变
-  return appendOpToLatestLeaf({ scenes: { reparent: [{ node, newPath: to, descs }] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'reparent', node, newPath: to, descs }] } });
 }
 
 /** 手动Xóa一个地点(连带其后代)。 */
 export function removeScene(path: string[]): boolean {
   const clean = normScenePath(path);
   if (!clean.length) return false;
-  return appendOpToLatestLeaf({ scenes: { remove: [clean] } });
+  return appendOpToLatestLeaf({ scenes: { ops: [{ op: 'remove', path: clean }] } });
 }
 
 /** Xóa某mục消息上的叶子(清 extra),然后级联删坏链 + 重算 + 落盘 */
@@ -1402,12 +2091,14 @@ export function deleteLeafAt(index: number): boolean {
   recomputeDerived();
   pruneBrokenComps();
   scheduleLeafFlush();
+  invalidateRecallCache(); // 叶子没了 → 召回不该再命中含它的旧结果
+  scheduleVectorIndex(); // 叶子没了 → 对账删掉它的向量,免得被继续召回
   return true;
 }
 
 /**
- * 手动编辑某mục消息上的叶子:Tóm tắt正文 + 故事内起止时间。
- * 不改 srcHash(锚定的是正文,不是Tóm tắt),故叶子仍有效。
+ * 手动编辑某条消息上的叶子:摘要正文 + 故事内起止时间。
+ * 摘要字段不是 leafValid 的判据,编辑后叶子仍有效。
  * timeEnd 同步写进 delta.time(覆盖型当前状态,重放即生效);编辑后清掉旧的 timeLabel(已被起止取代)。
  */
 export function editLeafAt(index: number, text: string, timeStart: string, timeEnd: string): boolean {
@@ -1428,6 +2119,8 @@ export function editLeafAt(index: number, text: string, timeStart: string, timeE
   chat[index].extra = { ...(chat[index].extra ?? {}), bbs_leaf: leaf };
   recomputeDerived();
   scheduleLeafFlush();
+  invalidateRecallCache(); // 摘要变了 → 召回结果会变,先失效再重算
+  scheduleVectorIndex(); // 正文变了 → docHash 变,防抖重 embed,召回及时用上新内容
   return true;
 }
 
@@ -1462,6 +2155,8 @@ export function editLeafFull(
   rewriteFloorTags(chat, index, delta);
   recomputeDerived();
   scheduleLeafFlush();
+  invalidateRecallCache(); // 摘要正文/时间变了 → 失效旧召回
+  scheduleVectorIndex(); // 正文变了 → docHash 变,防抖重 embed
   return true;
 }
 
@@ -1470,8 +2165,10 @@ export function editLeafFull(
  * 基准Vật phẩm状态 = 本楼之前(deriveMemory 到 index,不含本楼),与Tóm tắt落叶时一致。
  */
 function rewriteFloorTags(chat: STMessage[], index: number, delta: StoredDelta): void {
+  if (apiSettings.summaryOnlyMode) return;
+
   const leaf = getLeaf(chat[index]);
-  const time = leaf?.timeEnd?.trim() || leaf?.timeStart?.trim() || '';
+  const time = optText(leaf?.timeEnd) || optText(leaf?.timeStart) || '';
   const priorItems = deriveMemory(chat, index).items;
   let mes = writeItemLogTag(chat[index].mes, fmtItemLogInline(itemChangesOf(delta, priorItems, time)));
   mes = writeVarLogTag(mes, fmtVarOpsInline(delta.varOps));
@@ -1481,7 +2178,7 @@ function rewriteFloorTags(chat: STMessage[], index: number, delta: StoredDelta):
 /**
  * 编辑一mục计划/Huyền niệm:改 content / createdTime / targetTime。
  * 计划 id = `plan:${叶子id}#${在该叶子 add 数组里的序号}`,据此定位到产生它的叶子的 delta.plans.add[idx]。
- * 不改 srcHash(锚定正文,与 delta 无关),叶子仍有效;改完重算派生 + 落盘。
+ * 只改叶子 delta,叶子仍有效;改完重算派生 + 落盘。
  */
 export function editPlan(
   planIdStr: string,
@@ -1549,6 +2246,106 @@ export function deleteSummary(id: string): boolean {
   return true;
 }
 
+export interface DeleteSummarySubtreesResult {
+  /** 实际删除的逐楼叶子摘要数。 */
+  leaves: number;
+  /** 实际删除的总结节点数(含因子节点消失而一并失效的祖先)。 */
+  summaries: number;
+  /** 被删除的导入历史数;大于 0 时调用方需同步正文隐藏状态。 */
+  imported: number;
+}
+
+/**
+ * 批量删除若干森林子树。
+ *
+ * 摘要页的多选只展示「代表一段历史的根节点」；若根是总结，仅删根本身会把下层摘要
+ * 重新展开，无法实现「全选 → 一次清空」。因此批量删除把每个选中节点及其全部后代
+ * 视作一个删除范围：压缩节点从 metadata 移除，叶子从对应消息 extra 移除。
+ *
+ * 与 deleteLeafAt 一样，删叶子后会按剩余叶子重算结构化状态、清理失效祖先并防抖落盘。
+ */
+export function deleteSummarySubtrees(rootIds: string[]): DeleteSummarySubtreesResult {
+  const roots = new Set(rootIds.filter(Boolean));
+  if (!roots.size) return { leaves: 0, summaries: 0, imported: 0 };
+
+  const summariesById = new Map(memory.summaries.map(summary => [summary.id, summary]));
+  const summaryIds = new Set<string>();
+  const leafIds = new Set<string>();
+  const visited = new Set<string>();
+  let imported = 0;
+
+  const collect = (id: string): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const summary = summariesById.get(id);
+    if (!summary) {
+      leafIds.add(id);
+      return;
+    }
+    summaryIds.add(id);
+    if (summary.imported) {
+      imported++;
+      return;
+    }
+    for (const childId of summary.childIds) collect(childId);
+  };
+  for (const id of roots) collect(id);
+
+  const chat = getContext()?.chat;
+  let leaves = 0;
+  if (chat && leafIds.size) {
+    for (const message of chat) {
+      const leaf = getLeaf(message);
+      if (!leaf || !leafIds.has(leaf.id)) continue;
+      delete (message.extra as Record<string, unknown>).bbs_leaf;
+      leaves++;
+    }
+  }
+
+  const summariesBefore = memory.summaries.length;
+  if (summaryIds.size) {
+    memory.summaries = memory.summaries.filter(summary => !summaryIds.has(summary.id));
+  }
+  if (leaves > 0) recomputeDerived();
+  // 选中的节点通常是根；这里仍清理潜在失效祖先，兼容视图因坏链降级后选到子节点的情况。
+  pruneBrokenComps();
+  const summaries = summariesBefore - memory.summaries.length;
+
+  if (summaries > 0) saveMemory();
+  if (leaves > 0) scheduleLeafFlush();
+  if (leaves > 0) invalidateRecallCache(); // 叶子被删 → 失效召回缓存
+  if (leaves > 0) scheduleVectorIndex();
+  return { leaves, summaries, imported };
+}
+
+/**
+ * 删除递归包含某个子节点的全部祖先压缩节点。
+ *
+ * 叶子重新生成时会保留原 id,因此 pruneBrokenComps 无法识别上层总结文本已经过时。
+ * 这里从 childId 向上找父节点并移除整条祖先链;未被任何总结收纳的叶子不会造成改动。
+ */
+export function invalidateSummaryAncestors(childId: string): number {
+  if (!childId) return 0;
+  const affected = new Set<string>([childId]);
+  let found = true;
+  while (found) {
+    found = false;
+    for (const summary of memory.summaries) {
+      if (affected.has(summary.id)) continue;
+      if (summary.childIds.some(id => affected.has(id))) {
+        affected.add(summary.id);
+        found = true;
+      }
+    }
+  }
+
+  const before = memory.summaries.length;
+  memory.summaries = memory.summaries.filter(summary => !affected.has(summary.id));
+  const removed = before - memory.summaries.length;
+  if (removed > 0) saveMemory();
+  return removed;
+}
+
 /**
  * 祖先链整删:某叶子 id 不再有效(被删/陈旧/换新 id)时,凡是(递归)包含它的压缩节点全删。
  * 判定:一个压缩节点「完好」⟺ 它的每个 child 要么是现存有效叶子 id、要么是完好的压缩节点;
@@ -1573,6 +2370,7 @@ export function pruneBrokenComps(): boolean {
     if (verdict.has(id)) return verdict.get(id)!;
     const comp = byId.get(id);
     if (!comp) return liveLeafIds.has(id); // 不是压缩节点:看是不是现存有效叶子
+    if (comp.imported) return true; // 导入历史是无 child 的原子节点,楼层范围直接代表其完整性
     if (stack.has(id)) return false; // 防环
     stack.add(id);
     let ok = comp.childIds.length > 0;

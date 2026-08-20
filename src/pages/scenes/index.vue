@@ -2,10 +2,14 @@
 import Icon from '@/components/Icon.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { editSceneDesc, findCurrentSceneId, removeScene, reparentScene, upsertScene } from '@/memory/apply';
+import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
+import { buildSceneLocationIndex, editSceneDesc, findCurrentSceneId, removeScene, reparentScene, resolveSceneLocationId, sceneId, upsertScene } from '@/memory/apply';
+import { buildTravelDraft } from '@/memory/inject';
 import { derivedMeta, memory } from '@/memory/store';
-import { getContext } from '@/st/context';
-import type { MemScene } from '@/memory/types';
+import { closeBook } from '@/state/ui';
+import { appendChatInput, getContext } from '@/st/context';
+import { toast } from '@/st/toast';
+import type { MemItem, MemScene } from '@/memory/types';
 import { computed, nextTick, ref, watch } from 'vue';
 
 // 场景是从叶子摘要重放出的派生数据,手动操作写入「最新一条Có效叶子」;Không cóCó效叶子时Không có处挂载。
@@ -99,13 +103,6 @@ watch(
   },
 );
 
-function match(a: string, b: string): boolean {
-  const x = a.trim();
-  const y = b.trim();
-  if (!x || !y) return false;
-  return x.includes(y) || y.includes(x);
-}
-
 const rows = computed<SceneRow[]>(() => {
   const byParent = new Map<string, MemScene[]>();
   for (const s of memory.scenes) {
@@ -142,12 +139,23 @@ const rows = computed<SceneRow[]>(() => {
   return out;
 });
 
-// 存放在某Địa điểm的物品(location Bao gồm式匹配该节点名/Đường dẫn任一段;只读联动展示)
+// 存放在某地点的物品:先解析到唯一 sceneId,避免子地点误挂到所有祖先/旁支。
+const sceneItems = computed(() => {
+  const index = buildSceneLocationIndex(memory.scenes);
+  const out = new Map<string, MemItem[]>();
+  for (const item of memory.items) {
+    if (item.carried !== false || !item.location) continue;
+    const sceneId = resolveSceneLocationId(memory.scenes, item.location, index);
+    if (!sceneId) continue;
+    const arr = out.get(sceneId) ?? [];
+    arr.push(item);
+    out.set(sceneId, arr);
+  }
+  return out;
+});
+
 function itemsAt(node: MemScene) {
-  return memory.items.filter(i => {
-    if (i.carried !== false || !i.location) return false;
-    return match(i.location, node.name) || node.path.some(seg => match(i.location!, seg));
-  });
+  return sceneItems.value.get(node.id) ?? [];
 }
 
 // 折叠时展示的后代Địa điểm数(整段子树,id 前缀匹配)
@@ -188,7 +196,14 @@ function addScene() {
   if (!name || !newDesc.value.trim()) return;
   const parent = memory.scenes.find(s => s.id === newParentId.value);
   const path = parent ? [...parent.path, name] : [name];
-  if (!upsertScene(path, newDesc.value)) return;
+  if (memory.scenes.some(s => s.id === sceneId(path))) {
+    toast(`Địa điểm 「${path.join(' › ')}」 đã tồn tại, vui lòng chỉnh sửa trực tiếp địa điểm gốc.`, 'warning');
+    return;
+  }
+  if (!upsertScene(path, newDesc.value)) {
+    toast('Không thể lưu địa điểm, vui lòng xác nhận cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
+    return;
+  }
   composerOpen.value = false;
 }
 
@@ -229,13 +244,22 @@ function saveEdit() {
   if (!e || !name || !e.desc.trim()) return; // Mô tả必填
   const parent = memory.scenes.find(s => s.id === e.parentId);
   const newPath = parent ? [...parent.path, name] : [name];
-  const pathChanged = newPath.join('/') !== e.path.join('/');
+  const pathChanged = sceneId(newPath) !== sceneId(e.path);
 
+  let saved = false;
   if (pathChanged) {
-    // 换父 / 改名 / 插层:一条 reparent 原子Hoàn tất,连子树平移 + 顺带写新名Mô tả
-    reparentScene(e.path, newPath, { [name]: e.desc.trim() });
+    if (memory.scenes.some(s => s.id === sceneId(newPath))) {
+      toast(`Địa điểm 「${newPath.join(' › ')}」 đã tồn tại, không thể ghi đè hoặc gộp.`, 'warning');
+      return;
+    }
+    // 换父 / 改名 / 插层:一条 reparent 原子完成,连子树平移 + 顺带写新名描述
+    saved = reparentScene(e.path, newPath, { [name]: e.desc.trim() });
   } else {
-    editSceneDesc(e.path, e.desc);
+    saved = editSceneDesc(e.path, e.desc);
+  }
+  if (!saved) {
+    toast('Không thể lưu địa điểm, vui lòng xác nhận cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
+    return;
   }
   editing.value = null;
 }
@@ -255,6 +279,23 @@ const removeChildCount = computed(() => {
   const prefix = `${n.id}/`;
   return memory.scenes.filter(s => s.id.startsWith(prefix)).length;
 });
+
+/* —— 前往地点:只生成草稿,不提前修改派生状态 —— */
+const traveling = ref<MemScene | null>(null);
+function askTravel(node: MemScene) {
+  traveling.value = node;
+}
+function confirmTravel() {
+  const target = traveling.value;
+  if (!target) return;
+  if (!appendChatInput(buildTravelDraft(target))) {
+    toast('Không thể ghi vào ô nhập của ST', 'error');
+    return;
+  }
+  traveling.value = null;
+  closeBook();
+  toast('Bản nháp đi đến địa điểm đã điền vào ô nhập', 'success');
+}
 </script>
 
 <template>
@@ -271,6 +312,7 @@ const removeChildCount = computed(() => {
         <Icon name="plus" />
       </button>
     </div>
+    <SummaryOnlyNotice subject="địa điểm, phân cấp bối cảnh và vị trí hiện tại" />
 
     <hr class="bbs-rule" />
 
@@ -304,6 +346,7 @@ const removeChildCount = computed(() => {
             <span v-if="r.isCurrent" class="bbs-scene-here"><Icon name="scenes" />Hiện tại</span>
             <span v-else-if="r.isCollapsed" class="bbs-scene-count">{{ childCount(r.node) }}</span>
             <span class="bbs-scene-acts">
+              <button v-if="!r.isCurrent" class="bbs-item-act" type="button" title="Đi đến" @click.stop="askTravel(r.node)"><Icon name="navigate" /></button>
               <button class="bbs-item-act" type="button" title="Chỉnh sửa" @click.stop="openEdit(r.node)"><Icon name="edit" /></button>
               <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click.stop="askRemove(r.node)"><Icon name="trash" /></button>
             </span>
@@ -385,6 +428,18 @@ const removeChildCount = computed(() => {
         </footer>
       </div>
     </ModalMask>
+
+    <ConfirmDialog
+      :open="!!traveling"
+      title="Đi đến địa điểm"
+      confirm-text="Điền vào ô nhập"
+      confirm-icon="navigate"
+      @update:open="v => { if (!v) traveling = null; }"
+      @confirm="confirmTravel"
+      @cancel="traveling = null"
+    >
+      Xác nhận đi đến 「{{ traveling?.path.join(' › ') }}」? Bản nháp sẽ được tạo theo trạng thái địa điểm sau khi đến; không tự động gửi, cũng không sửa ký ức trước. Nếu ô nhập đã có nội dung, nội dung mới sẽ được thêm vào cuối.
+    </ConfirmDialog>
 
     <ConfirmDialog
       :open="!!removing"

@@ -3,9 +3,9 @@
  * 楼内摘要面板(挂在每条 AI 楼的 shadow 内,由 floorPanel.ts 逐楼挂载)。
  *
  * 形态:一张与摘要页同源的卡片(.bbs-summary-card 语言)。
- *   - 卡片头(锚点):严格单行 —— 楼号 + 摘要预览 + 番外Khóa + 展开箭头。
- *   - 卡片体(抽屉):grid 0fr↔1fr 高度过渡(同 SummaryNode.vue,Nội dung常驻不脱流,Không có闪烁)。
- *     变动按Loại分组、以「标签流」横向排列。
+ *   - 卡片头(锚点):严格单行 —— 楼号 + 摘要预览 + 番外键 + 单楼摘要键。
+ *   - 卡片体(抽屉):grid 0fr↔1fr 高度过渡(同 SummaryNode.vue,内容常驻不脱流,无闪烁)。
+ *     变动按类型分组、以「标签流」横向排列。
  *
  * Chỉnh sửa:**逐条就地Chỉnh sửa**。点Nội dung tóm tắt / Thời gian / Địa điểm / 某条变动标签,就地展开该单元的输入框,
  *   保存即写、Hủy bỏ即收,其余保持只读。同一时刻只Có一个单元在Chỉnh sửa(editKey)。
@@ -16,9 +16,11 @@
  */
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import Icon from '@/components/Icon.vue';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { getContext, type STMessage } from '@/st/context';
+import { toast } from '@/st/toast';
 import { getLeaf, leafValid, deleteLeafAt, editLeafFull, planContentById, describeVarOp } from '@/memory/apply';
-import { setFloorOmit } from '@/memory/engine';
+import { engineState, floorBackfillState, regenerateFloor, setFloorOmit, summarizeFloor } from '@/memory/engine';
 import { derivedMeta } from '@/memory/store';
 import { ui } from '@/state/ui';
 import type { LeafExtra, StoredDelta, ItemDelta, NpcDelta, VarOp, JsonValue } from '@/memory/types';
@@ -57,6 +59,22 @@ const d = computed<StoredDelta | null>(() => leaf.value?.delta ?? null);
 
 const expanded = ref(false);
 const busy = ref(false);
+const regenerateConfirmOpen = ref(false);
+
+const summarizingHere = computed(() => {
+  void props.sig.tick;
+  void derivedMeta.rev;
+  const chatId = getContext()?.getCurrentChatId?.() ?? '';
+  return floorBackfillState.running
+    && floorBackfillState.floor === props.floor
+    && floorBackfillState.chatId === chatId;
+});
+const summaryActionDisabled = computed(() => busy.value || engineState.running || omit.value);
+const summaryActionTitle = computed(() => {
+  if (omit.value) return '番外楼不参与摘要,请先取消番外';
+  if (summarizingHere.value) return `正在生成楼层 #${props.floor} 的摘要`;
+  return valid.value ? `重新生成楼层 #${props.floor} 的摘要` : `生成楼层 #${props.floor} 的摘要`;
+});
 
 const previewText = computed(() => {
   if (omit.value) return 'Không đưa vào ký ức';
@@ -101,10 +119,13 @@ function fmtItem(x: ItemDelta): { text: string; sub?: string } {
 // 一处定义,避免多处重复且保证一致。key=NpcDelta 字段名,draft=edit 草稿字段名,label=展示/占位。
 const NPC_FIELDS = [
   { key: 'title', draft: 'title', label: 'Thân phận' },
+  { key: 'age', draft: 'npcAge', label: 'Tuổi' },
+  { key: 'relation', draft: 'relation', label: 'Quan hệ' },
   { key: 'outfit', draft: 'outfit', label: 'Trang phục' },
   { key: 'condition', draft: 'condition', label: 'Trạng thái' },
   { key: 'desc', draft: 'npcDesc', label: 'Ngoại hình' },
   { key: 'personality', draft: 'personality', label: 'Tính cách' },
+  { key: 'ties', draft: 'ties', label: 'Quan hệ khác' },
   { key: 'location', draft: 'npcLoc', label: 'Vị trí' },
 ] as const;
 
@@ -113,12 +134,15 @@ const NPC_FIELDS = [
 function fmtNpc(x: NpcDelta): { text: string; sub?: string } {
   const text = x.title ? `${x.name}·${x.title}` : x.name;
   const parts: string[] = [];
-  // 身份已进主文本(名·身份),副文本从「着装」起,避免重复
-  if (x.outfit) parts.push(`Trang phục:${x.outfit}`);
-  if (x.condition) parts.push(`Trạng thái:${x.condition}`);
-  if (x.desc) parts.push(`Ngoại hình:${x.desc}`);
-  if (x.personality) parts.push(`Tính cách:${x.personality}`);
-  if (x.location) parts.push(`Vị trí:${x.location}`);
+  // 身份已进主文本(名·身份),副文本从「年龄」起,避免重复
+  if (x.age) parts.push(`Tuổi: ${x.age}`);
+  if (x.relation) parts.push(`Quan hệ: ${x.relation}`);
+  if (x.outfit) parts.push(`Trang phục: ${x.outfit}`);
+  if (x.condition) parts.push(`Trạng thái: ${x.condition}`);
+  if (x.desc) parts.push(`Ngoại hình: ${x.desc}`);
+  if (x.personality) parts.push(`Tính cách: ${x.personality}`);
+  if (x.ties) parts.push(`Quan hệ khác: ${x.ties}`);
+  if (x.location) parts.push(`Vị trí: ${x.location}`);
   if (x.follow === true) parts.push('Đồng hành');
   if (x.important === true) parts.push('Nhân vật chính');
   return { text, sub: parts.length ? parts.join(' · ') : undefined };
@@ -141,6 +165,32 @@ const npcTags = computed<Tag[]>(() => {
   (np.update ?? []).forEach((x, i) => out.push({ key: `npc:update:${i}`, op: 'update', bucket: 'update', idx: i, ...fmtNpc(x), editable: true }));
   (np.remove ?? []).forEach((name, i) => out.push({ key: `npc:remove:${i}`, op: 'remove', bucket: 'remove', idx: i, text: name, editable: true }));
   return out;
+});
+const protagonistTags = computed<Tag[]>(() => {
+  const protagonist = d.value?.protagonist;
+  if (!protagonist) return [];
+  const labels: Record<keyof typeof protagonist, string> = {
+    gender: 'Giới tính',
+    age: 'Tuổi',
+    ageTime: 'Mốc tuổi',
+    identity: 'Thân phận',
+    appearance: 'Ngoại hình',
+    outfit: 'Trang phục',
+    condition: 'Trạng thái',
+  };
+  const parts = (Object.keys(labels) as Array<keyof typeof protagonist>)
+    .filter(key => protagonist[key] !== undefined)
+    .map(key => `${labels[key]}: ${protagonist[key] || '(Xóa trống)'}`);
+  if (!parts.length) return [];
+  return [{
+    key: 'protagonist:update:0',
+    op: 'update',
+    bucket: 'update',
+    idx: 0,
+    text: 'Hồ sơ nhân vật chính',
+    sub: parts.join(' · '),
+    editable: false,
+  }];
 });
 const sceneTags = computed<Tag[]>(() => {
   const sc = d.value?.scenes;
@@ -208,7 +258,7 @@ function parseVarValue(text: string): JsonValue {
 }
 
 const hasAnyDelta = computed(
-  () => itemTags.value.length || npcTags.value.length || sceneTags.value.length || planTags.value.length || varTags.value.length || !!d.value?.location,
+  () => protagonistTags.value.length || itemTags.value.length || npcTags.value.length || sceneTags.value.length || planTags.value.length || varTags.value.length || !!d.value?.location,
 );
 
 /* ============ 就地Chỉnh sửa ============ */
@@ -220,7 +270,7 @@ const editKey = ref<string | null>(null);
 const edit = reactive<{
   text: string; timeStart: string; timeEnd: string; location: string;
   name: string; qty: string; desc: string; content: string;
-  title: string; outfit: string; condition: string; npcDesc: string; personality: string; npcLoc: string;
+  title: string; npcAge: string; relation: string; ties: string; outfit: string; condition: string; npcDesc: string; personality: string; npcLoc: string;
   varPath: string; varKey: string; varValue: string; varDelta: string;
 }>({
   text: '',
@@ -232,6 +282,9 @@ const edit = reactive<{
   desc: '',
   content: '',
   title: '',
+  npcAge: '',
+  relation: '',
+  ties: '',
   outfit: '',
   condition: '',
   npcDesc: '',
@@ -374,6 +427,9 @@ function editTag(tag: Tag) {
   edit.desc = '';
   edit.content = '';
   edit.title = '';
+  edit.npcAge = '';
+  edit.relation = '';
+  edit.ties = '';
   edit.outfit = '';
   edit.condition = '';
   edit.npcDesc = '';
@@ -399,6 +455,9 @@ function editTag(tag: Tag) {
       const x = (tag.bucket === 'add' ? dd.npcs?.add : dd.npcs?.update)?.[tag.idx];
       edit.name = x?.name ?? '';
       edit.title = x?.title ?? '';
+      edit.npcAge = x?.age ?? '';
+      edit.relation = x?.relation ?? '';
+      edit.ties = x?.ties ?? '';
       edit.outfit = x?.outfit ?? '';
       edit.condition = x?.condition ?? '';
       edit.npcDesc = x?.desc ?? '';
@@ -449,11 +508,15 @@ function saveTag(tag: Tag) {
           // 各档案/即时字段走注册表:CóGiá trị即写、留空即删该Khóa(空字段不落进 delta)。
           // 本轮未渲染的字段其草稿已被 editTag 清空 → 会 delete,但它本就不在 delta,Không có副作用。
           const rec = x as unknown as Record<string, unknown>;
+          const prevAge = x.age;
           for (const f of NPC_FIELDS) {
             const t = (edit[f.draft] as string).trim();
             if (t) rec[f.key] = t;
             else delete rec[f.key];
           }
+          // 年龄被改动时清掉 delta 里可能残留的旧锚点(手动编辑写入的 ageTime),
+          // 让重放按本叶子时间盖新锚点;没改则保留原锚点不动。
+          if (x.age !== prevAge) delete rec.ageTime;
         }
       }
     } else if (tag.key.startsWith('plan:add:')) {
@@ -485,6 +548,10 @@ function saveTag(tag: Tag) {
 function deleteTag(tag: Tag) {
   const [cat, bucket] = tag.key.split(':');
   commitDelta(dd => {
+    if (cat === 'protagonist') {
+      delete dd.protagonist;
+      return;
+    }
     if (cat === 'var') {
       if (Array.isArray(dd.varOps)) dd.varOps.splice(tag.idx, 1); // varOps 是扁平数组,直接按序号删
       return;
@@ -516,12 +583,13 @@ async function removeLeaf() {
     busy.value = false;
   }
 }
-// 收起抽屉 / 切换番外时,复位Xóa确认态,避免下次展开还停在确认中
+// 收起抽屉 / 切换番外时,复位删除确认态;摘要失效时关闭重摘确认。
 watch([expanded, omit, leaf], () => {
   if (!expanded.value || omit.value || !leaf.value) confirmingDelete.value = false;
+  if (omit.value || !valid.value) regenerateConfirmOpen.value = false;
 });
 async function toggleOmit() {
-  if (busy.value) return;
+  if (busy.value || engineState.running) return;
   busy.value = true;
   try {
     await setFloorOmit(props.floor, !omit.value);
@@ -530,8 +598,41 @@ async function toggleOmit() {
   }
 }
 
+function requestSummary() {
+  if (summaryActionDisabled.value) return;
+  if (valid.value && leaf.value) {
+    regenerateConfirmOpen.value = true;
+    return;
+  }
+  void generateMissingSummary();
+}
+
+async function generateMissingSummary() {
+  if (summaryActionDisabled.value) return;
+  await summarizeFloor(props.floor);
+  if (engineState.lastError) {
+    toast(engineState.lastError, 'error');
+    return;
+  }
+  if (leafValid(getContext()?.chat?.[props.floor])) {
+    toast(`Đã tạo tóm tắt cho tầng #${props.floor}`, 'success');
+  }
+}
+
+async function confirmRegenerate() {
+  if (summaryActionDisabled.value) return;
+  const ok = await regenerateFloor(props.floor);
+  regenerateConfirmOpen.value = false;
+  if (ok) {
+    toast(`Đã tạo lại tóm tắt cho tầng #${props.floor}`, 'success');
+    return;
+  }
+  toast(engineState.lastError || `Tạo lại tóm tắt tầng #${props.floor} thất bại`, 'error');
+}
+
 // 分组渲染表(模板里循环用,减少重复)。icon 复用导航同款描边图标,给每个类目一个可辨识的视觉锚点。
 const groups = computed(() => [
+  { title: 'Nhân vật chính', icon: 'characters', tags: protagonistTags.value },
   { title: 'Vật phẩm', icon: 'items', tags: itemTags.value },
   { title: 'Nhân vật', icon: 'npcs', tags: npcTags.value },
   { title: 'Bối cảnh', icon: 'scenes', tags: sceneTags.value },
@@ -557,12 +658,22 @@ const groups = computed(() => [
           :class="{ 'is-active': omit }"
           type="button"
           :title="omit ? 'Hủy ngoại truyện (khôi phục vào ký ức)' : 'Đánh dấu ngoại truyện (tầng này không tóm tắt/tổng kết/chèn)'"
-          :disabled="busy"
+          :disabled="busy || engineState.running"
           @click.stop="toggleOmit"
         >
           <Icon name="sparkles" />
         </button>
-        <Icon name="chevron" class="bbs-fp-caret" :class="{ 'is-collapsed': !expanded }" />
+        <button
+          class="bbs-fp-summarybtn"
+          type="button"
+          :title="summaryActionTitle"
+          :aria-label="summaryActionTitle"
+          :disabled="summaryActionDisabled"
+          @click.stop="requestSummary"
+        >
+          <span v-if="summarizingHere" class="bbs-fp-spinner"></span>
+          <Icon v-else name="search" />
+        </button>
       </header>
 
       <!-- 卡片体 = 抽屉(grid 高度过渡) -->
@@ -748,6 +859,19 @@ const groups = computed(() => [
         </div>
       </div>
     </article>
+
+    <ConfirmDialog
+      v-model:open="regenerateConfirmOpen"
+      :title="`Tóm tắt lại tầng #${floor}`"
+      confirmText="Tạo lại"
+      confirmIcon="search"
+      :busy="summarizingHere"
+      busyText="Đang tạo…"
+      @confirm="confirmRegenerate"
+    >
+      Tóm tắt hiện tại sẽ bị thay bằng kết quả mới, các ký ức về thời gian, vật phẩm, nhân vật, kế hoạch... do tầng này mang lại sẽ được tính lại.
+      Nếu tầng này đã được tổng kết tầng trên thu nhận, tổng kết tầng trên chứa nó sẽ mất hiệu lực và bị gỡ bỏ. Tiếp tục?
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -771,7 +895,7 @@ const groups = computed(() => [
   border-left: 3px solid var(--bbs-ink-muted);
 }
 
-/* 卡片头:左侧两行主区(楼号+Thời gian / 预览)+ 右侧番外Khóa、箭头 */
+/* 卡片头:左侧两行主区(楼号+时间 / 预览)+ 右侧番外键、单楼摘要键 */
 .bbs-fp-head {
   display: flex;
   align-items: center;
@@ -839,7 +963,8 @@ const groups = computed(() => [
   color: var(--bbs-ink-muted);
   font-style: italic;
 }
-.bbs-fp-omitbtn {
+.bbs-fp-omitbtn,
+.bbs-fp-summarybtn {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -857,22 +982,31 @@ const groups = computed(() => [
     color var(--bbs-dur) var(--bbs-ease),
     background var(--bbs-dur) var(--bbs-ease);
 }
-.bbs-fp-omitbtn:hover {
+.bbs-fp-omitbtn:hover:not(:disabled),
+.bbs-fp-summarybtn:hover:not(:disabled) {
   color: var(--bbs-accent);
   background: var(--bbs-surface-2);
+}
+.bbs-fp-omitbtn:disabled,
+.bbs-fp-summarybtn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .bbs-fp-omitbtn.is-active {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
 }
-.bbs-fp-caret {
-  flex: 0 0 auto;
-  color: var(--bbs-ink-muted);
-  font-size: 13px;
-  transition: transform var(--bbs-dur) var(--bbs-ease);
+.bbs-fp-spinner {
+  width: 13px;
+  height: 13px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: bbs-fp-spin 0.7s linear infinite;
 }
-.bbs-fp-caret.is-collapsed {
-  transform: rotate(-90deg);
+@keyframes bbs-fp-spin {
+  to { transform: rotate(360deg); }
 }
 .bbs-fp-card.is-expanded .bbs-fp-head {
   margin-bottom: 12px;
@@ -1282,9 +1416,11 @@ const groups = computed(() => [
 
 @media (prefers-reduced-motion: reduce) {
   .bbs-fp-drawer,
-  .bbs-fp-drawer-body,
-  .bbs-fp-caret {
+  .bbs-fp-drawer-body {
     transition: none;
+  }
+  .bbs-fp-spinner {
+    animation-duration: 1.4s;
   }
 }
 </style>

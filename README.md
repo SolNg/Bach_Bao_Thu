@@ -30,6 +30,7 @@ Sau khi bật bộ nhớ vector, Bách Bảo Thư sẽ xây kho lưu trữ có t
 ### 🚚 Đổi cuộc trò chuyện không mất ký ức
 - **Mang dữ liệu tạo cuộc trò chuyện mới**: Bấm một lần đóng gói văn bản gần nhất của cốt truyện hiện tại, tóm tắt lịch sử, trạng thái vật phẩm và kế hoạch, mở cuộc trò chuyện hoàn toàn mới mà nối tiếp liền mạch - ký ức cũ đi theo, vẫn có thể được gọi lại bằng vector.
 - **Di chuyển từ Horae phiên bản cũ**: Người dùng đã dùng plugin cũ Horae có thể chuyển tóm tắt, vật phẩm, kế hoạch cũ vào Bách Bảo Thư bằng một lần bấm, không đụng dữ liệu cũ, chuyển đổi trơn tru.
+- **Nhập tổng kết cũ**: Các tổng kết cốt truyện trước đây bạn tự viết trong thế giới thư hoặc nơi khác có thể dán thẳng vào đây, và chỉ định nó bao phủ đến tầng nào; từ đó Bách Bảo Thư tiếp quản cốt truyện về sau, không tổng kết lại các tầng cũ nữa.
 
 ### 🎨 Giao diện đẹp và dễ dùng
 - Giao diện đa chủ đề được thiết kế tỉ mỉ, tự động theo màu sắc SillyTavern.
@@ -66,4 +67,10 @@ Sau khi cài đặt, vào trang 「Settings」 của Bách Bảo Thư, bật cô
 
 ---
 
-Tác giả: Bách Bách ·欢迎反馈与建议。
+## Dành cho nhà phát triển plugin
+
+Bách Bảo Thư cung cấp API JavaScript chỉ-đọc, lệnh STscript `/bbs-get` và macro của ST. Cách tích hợp và cấu trúc dữ liệu xem tại [PUBLIC_API.md](./PUBLIC_API.md).
+
+---
+
+Tác giả: Bách Bách · Rất mong nhận được góp ý và phản hồi.

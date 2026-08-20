@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
+import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
 import { appendOpToLatestLeaf, editItem } from '@/memory/apply';
 import { derivedMeta, memory } from '@/memory/store';
 import { computed, ref } from 'vue';
@@ -72,6 +73,7 @@ function saveEdit() {
 <template>
   <section class="bbs-page">
     <h2 class="bbs-title bbs-title-sub">Vật phẩm</h2>
+    <SummaryOnlyNotice subject="Danh sách vật phẩm và biến động" />
 
     <div class="bbs-additem">
       <input
@@ -91,7 +93,7 @@ function saveEdit() {
       <div v-for="it in memory.items" :key="it.id" class="bbs-item">
         <div class="bbs-item-head">
           <div class="bbs-item-main">
-            <span class="bbs-item-name">{{ it.name }}</span>
+            <span class="bbs-item-name" :title="it.name">{{ it.name }}</span>
             <span v-if="typeof it.qty === 'number'" class="bbs-item-qty">×{{ it.qty }}</span>
             <span v-if="it.carried === false && it.location" class="bbs-item-loc">
               <Icon name="scenes" /><span class="bbs-item-loc-text">{{ it.location }}</span>
@@ -193,7 +195,12 @@ function saveEdit() {
   font-size: 14px;
   font-weight: 500;
   color: var(--bbs-ink);
-  flex: 0 0 auto; /* 占自然宽度,不收缩不省略;Số lượng紧贴其后 */
+  /* 允许收缩 + 单行省略:长名字截断显示(title 悬浮见全名),
+     不溢出容器压到右侧操作钮;数量/存放地仍紧贴其后 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .bbs-item-qty {

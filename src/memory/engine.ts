@@ -5,7 +5,7 @@ import type { TaskType } from '@/api/settings';
 import type { STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { toast } from '@/st/toast';
-import { addSummary, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, itemChangesOf, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
+import { addSummary, deriveMemory, finalizeDelta, fmtVarOpsInline, getLeaf, invalidateSummaryAncestors, itemChangesOf, leafValid, makeLeafId, pruneBrokenComps, syncItemLogFromMessage } from './apply';
 import { extractJsonObject } from './json';
 import { clearInjection, refreshInjection, renderHistoryNodes, selectHistoryNodesBefore } from './inject';
 import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildWorldInfoSystem, fmtItemLogInline, JAILBREAK_PROMPT, selectRecentResolvedPlans, THINKING_CHECKLIST, THINKING_PREFILL } from './prompts';
@@ -13,15 +13,41 @@ import { clampToTimeTags, cleanBody, parseTimeRange, syncTimeTagRegex, writeItem
 import { memory, recomputeDerived, scheduleLeafFlush } from './store';
 import type { LeafExtra, SummaryDelta } from './types';
 import { scheduleVectorIndex } from './vector';
+import { invalidateRecallCache } from './vector/cache';
 import { clearRecallInjection } from './vector/recall';
+import { reactive, watch } from 'vue';
+
+function llmString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function llmScalar(v: unknown): string {
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  return '';
+}
+
+function llmOptionalScalar(v: unknown): string | undefined {
+  return llmScalar(v) || undefined;
+}
 
 /** 引擎运行状态(供 UI 显示) */
-import { reactive, watch } from 'vue';
 export const engineState = reactive({
   running: false,
   lastError: '' as string,
   lastRunAt: 0,
 });
+
+/**
+ * 单楼摘要状态(自动摘要/补摘/重摘共用;模块级单例,供 UI 跨「关窗重开」恢复对应楼层的转圈)。
+ * chatId 用于隔离聊天:切到别的聊天时不把相同楼层号误显示为正在补摘。
+ */
+export const floorBackfillState = reactive({
+  running: false,
+  floor: null as number | null,
+  chatId: '',
+});
+let floorBackfillOwnerRunId: number | null = null;
 
 /**
  * 批量补摘运行状态(模块级单例,供 UI 跨「关窗重开」恢复进度/取消按钮)。
@@ -44,6 +70,7 @@ let busy = false;
 // 当前在飞的摘要完成信号:拦截器可 await 它(成功/失败都 resolve,永不 reject,故不会卡死生成)。
 // 无在飞摘要时为 null。在 runSummary 头尾维护。
 let currentRun: Promise<void> | null = null;
+let summaryRunSeq = 0;
 export function currentSummaryPromise(): Promise<void> | null {
   return currentRun;
 }
@@ -125,24 +152,32 @@ function buildScanText(chat: STMessage[], targets: number[], name1: string, name
 const HUGE_WI_CONTEXT = 1_000_000_000;
 
 /**
- * 降级路径:走 ST 暴露的 getWorldInfoPrompt(只拿拼好的字符串,**无法按名字过滤**)。
- * 仅当 checkWorldInfo 取不到时使用——此时排除设置不生效,但至少摘要照常带世界书,不崩。
- * 蓝灯/相关条目可能落在 before、after、depth(@深度)、作者注 任一位置,全部提取。
- */
-
-/**
- * Kết xuất nội dung bài Thế giới thư, giúp API phụ nhận được thành phẩm sau khi thực thi macro và EJS:
- *   ① substituteParams mở rộng macro {{...}};
- *   ② Nếu cài plugin ST-Prompt-Template và nội dung có <% %>, chạy EJS theo tham số tầng lịch sử (floor).
+ * 渲染世界书条目内容,让副 API 拿到「执行后」的成品而非原文:
+ *   ① substituteParams 展开 {{宏}}(含 JS-Slash-Runner 经 MacrosParser 注册的自定义宏);
+ *   ② 若装了 ST-Prompt-Template(提示词模板)且文本含 <% %>,调其执行器跑 EJS
+ *      (如「按好感度切换人设」的条件条目)。
+ * 复刻其官方 evaluateWIEntities 的顺序(先宏后 EJS)。开关 renderWorldInfoTemplates 关闭时整体跳过。
+ *
+ * 变量时点(floor):作为**截止楼层**传给 prepareContext 的第二参(导出接口签名是
+ * (context, end),end 即 msg_id)。这样 EJS 里 getvar 读到的是**那一楼的楼层级变量快照**
+ * (MVU 等按 message 级存储的框架天然对得上),而非当前最新——总结旧楼时才用当时的好感度等。
+ *   - floor 省略(降级路径拿不到楼层)→ prepareContext 默认取最新楼。
+ *   - 该楼变量若只在聊天级(单一最新)而无楼层快照 → 仍是最新值(优雅降级,不比原来差)。
+ *
+ * ⚠️ 含写变量(setvar 等)的 EJS 每次摘要会额外执行、污染状态,故给了开关让用户可关。
+ * 单条失败不影响整体:退回该条上一步的文本(已展宏 / 原文),并打日志。
  */
 async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, floor?: number): Promise<string> {
   if (!apiSettings.renderWorldInfoTemplates) return content;
   const ctx = getContext();
+  // ① 展宏(substituteParams 不存在时保持原文)
   let text = typeof ctx?.substituteParams === 'function' ? ctx.substituteParams(content) : content;
+  // ② 无 EJS 标签则无需调模板插件(省去 prepareContext/sandbox 开销)
   if (!text.includes('<%')) return text;
   const ejs = getEjsTemplate();
-  if (!ejs) return text;
+  if (!ejs) return text; // 未装 ST-Prompt-Template:只做了展宏
   try {
+    // 第二参 end=floor:让 getvar 以「截止该楼」的变量快照求值;undefined 时接口默认取最新楼
     const env = await ejs.prepareContext({ world_info: entry }, floor);
     const out = await ejs.evalTemplate(text, env);
     if (typeof out === 'string') text = out;
@@ -152,6 +187,11 @@ async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, f
   return text;
 }
 
+/**
+ * 降级路径:走 ST 暴露的 getWorldInfoPrompt(只拿拼好的字符串,**无法按名字过滤**)。
+ * 仅当 checkWorldInfo 取不到时使用——此时排除设置不生效,但至少摘要照常带世界书,不崩。
+ * 蓝灯/相关条目可能落在 before、after、depth(@深度)、作者注 任一位置,全部提取。
+ */
 async function fetchWorldInfoViaPrompt(scanText: string[], refFloor?: number): Promise<string> {
   const fn = getContext()?.getWorldInfoPrompt;
   if (typeof fn !== 'function') return '';
@@ -165,8 +205,59 @@ async function fetchWorldInfoViaPrompt(scanText: string[], refFloor?: number): P
   }
   for (const e of res.anBefore ?? []) if (typeof e === 'string') chunks.push(e);
   for (const e of res.anAfter ?? []) if (typeof e === 'string') chunks.push(e);
+  // 逐块渲染(展宏 + EJS);此路径拿不到条目对象,EJS 仅带当前状态上下文(无 world_info),但仍按 refFloor 取变量
   const rendered = await Promise.all(chunks.map(c => renderWorldInfoContent(c, undefined, refFloor)));
   return joinWorldInfoChunks(rendered);
+}
+
+// 世界书条目插入位置枚举(对齐 ST world_info_position;未知值归入「其他」排最后,不丢条目)
+const WI_POSITION_BEFORE = 0;
+const WI_POSITION_AT_DEPTH = 4;
+
+// 桶序:复刻 ST 主提示词中各类条目出现的先后(openai.js populateChatCompletion 的加入顺序):
+// worldInfoBefore(0 角色前) → worldInfoAfter(1 角色后) → 作者注前(2) → 作者注后(3) → @深度(4) → EM上(5) → EM下(6)
+// 出口(outlet,7)由 PromptManager 模板位置决定,无固定先后,归入「其他」排末尾。
+const WI_BUCKET_ORDER: Record<number, number> = {
+  0: 0, // before 角色前
+  1: 1, // after 角色后
+  2: 2, // ANTop 作者注前
+  3: 3, // ANBottom 作者注后
+  4: 4, // atDepth @深度
+  5: 5, // EMTop EM 上锚
+  6: 6, // EMBottom EM 下锚
+  7: 99, // outlet 出口:无固定位置,统一归入其他
+};
+
+/** ST 新建条目的默认 Order(world-info.js newWorldInfoEntryDefinition.order.default) */
+const WI_DEFAULT_ORDER = 100;
+
+/** ST 新建条目的默认深度(newWorldInfoEntryDefinition.depth.default = DEFAULT_DEPTH) */
+const WI_DEFAULT_DEPTH = 4;
+
+/**
+ * 把激活条目排成 ST 主提示词同款顺序(桶内 order 升序 + 桶间按出现先后):
+ * ST 内部(world-info.js 末段)是「按 order 降序遍历 + unshift 头插」→ 等效同位置内 order 升序;
+ * 我们拿到的 allActivatedEntries 是扫描命中顺序(Set/Map 插入序),不含这一步,故在此复刻。
+ * 桶间顺序按它们进入主提示词的先后(角色前 → 角色后 → 作者注前/后 → @深度 → EM);
+ * @深度桶内再按 depth 降序(深度大的在提示词里更早出现)后按 order 升序。
+ * position/order/depth 缺失时用 ST 默认值(0/100/4)兑底;未知 position 归入「其他」排末尾。
+ */
+function sortWorldInfoEntriesLikeST(entries: WorldInfoEntry[]): WorldInfoEntry[] {
+  return [...entries].sort((a, b) => {
+    const pa = WI_BUCKET_ORDER[Number(a.position ?? WI_POSITION_BEFORE)] ?? 99;
+    const pb = WI_BUCKET_ORDER[Number(b.position ?? WI_POSITION_BEFORE)] ?? 99;
+    if (pa !== pb) return pa - pb;
+    // 同为 @深度:深度大的先出现(提示词里离对话更远)
+    if (pa === WI_BUCKET_ORDER[WI_POSITION_AT_DEPTH]) {
+      const da = Number(a.depth ?? WI_DEFAULT_DEPTH);
+      const db = Number(b.depth ?? WI_DEFAULT_DEPTH);
+      if (da !== db) return db - da;
+    }
+    // 桶内:order 升序(ST 的降序遍历+头插等效结果);非数字/缺失按默认 100
+    const oa = Number.isFinite(a.order as number) ? Number(a.order) : WI_DEFAULT_ORDER;
+    const ob = Number.isFinite(b.order as number) ? Number(b.order) : WI_DEFAULT_ORDER;
+    return oa - ob;
+  });
 }
 
 /**
@@ -179,6 +270,8 @@ async function fetchWorldInfoViaPrompt(scanText: string[], refFloor?: number): P
 async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: string, name2: string): Promise<string> {
   const scanText = buildScanText(chat, targets, name1, name2);
   if (!scanText.length) return '';
+  // 变量时点代表楼:取本批**最后一个 target 楼**(= 这段剧情结束时的状态,与「总结这段发生了什么」最匹配)。
+  // targets 为升序 chat 索引;空则 undefined(降级取最新)。EJS 里 getvar 据此读该楼的历史变量快照。
   const refFloor = targets.length ? targets[targets.length - 1] : undefined;
   try {
     const check = await getCheckWorldInfo();
@@ -187,8 +280,12 @@ async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: strin
     const res = await check(scanText, HUGE_WI_CONTEXT, true);
     const activated = res?.allActivatedEntries;
     if (!activated) return '';
-    // allActivatedEntries 可能是 Set<entry> 或 Map<key,entry>,统一取 values
-    const entries = activated instanceof Map ? [...activated.values()] : [...activated];
+    // allActivatedEntries 可能是 Set<entry> 或 Map<key,entry>,统一取 values;
+    // 再排成 ST 主提示词同款顺序(扫描命中序不含排序,见 sortWorldInfoEntriesLikeST)
+    const entries = sortWorldInfoEntriesLikeST(
+      activated instanceof Map ? [...activated.values()] : [...activated],
+    );
+    // 逐条渲染(展宏 + 执行 EJS),让「按好感度切换人设」等动态条目拿到成品而非原文;变量按 refFloor 取历史值
     const chunks = await Promise.all(
       entries
         .filter(e => e && !isWorldInfoEntryExcluded(e))
@@ -244,6 +341,37 @@ function fetchUserPersona(): string {
   return ctx.substituteParams('{{persona}}').trim();
 }
 
+// 提示楼正文里的固定句,既给用户看,也用作旧数据兼容识别与末楼去重哨兵。
+const BACKLOG_NOTICE_SENTINEL = 'Lần tạo này đã bị chặn';
+
+/** 是否柏宝书自己插入的积压提示楼。正文识别只用于兼容升级前尚未带专用标记的旧提示楼。 */
+function isBacklogNotice(m: STMessage | undefined): boolean {
+  if (!m || m.is_user) return false;
+  if (m.extra?.bbs_internal_notice === 'backlog') return true;
+  return (m.name === 'Bách Bảo Thư' || m.name === '柏宝书') && typeof m.mes === 'string' && m.mes.includes(BACKLOG_NOTICE_SENTINEL);
+}
+
+/**
+ * 把积压提示楼标成内部楼层:
+ *  - bbs_internal_notice:明确身份,避免靠正文长期判断;
+ *  - bbs_omit:复用现有「彻底不参与记忆」通道,确保即便旧提示楼曾被误摘,其叶子也不再重放/注入。
+ * 返回是否改动过 chat,调用方据此重算与落盘。
+ */
+function normalizeBacklogNotices(chat: STMessage[]): boolean {
+  let changed = false;
+  for (const m of chat) {
+    if (!isBacklogNotice(m)) continue;
+    if (m.extra?.bbs_internal_notice === 'backlog' && m.extra?.bbs_omit === true) continue;
+    m.extra = { ...(m.extra ?? {}), bbs_internal_notice: 'backlog', bbs_omit: true };
+    changed = true;
+  }
+  if (changed) {
+    recomputeDerived();
+    scheduleLeafFlush();
+  }
+  return changed;
+}
+
 /**
  * 是否「可追踪的 AI 楼层」。与「是否对主 LLM 可见」解耦——隐藏与否都要算,只要它是真实的 AI 回复。
  *
@@ -268,6 +396,7 @@ export function isAiFloor(m: STMessage | undefined): boolean {
 export function isRealAiReply(m: STMessage | undefined): boolean {
   if (!m || m.is_user) return false;
   if (typeof m.mes !== 'string' || !m.mes.trim()) return false;
+  if (isBacklogNotice(m)) return false; // 插件内部提示楼不是剧情正文,不挂楼内面板、不参与记忆
   if (m.extra?.bbs_hidden) return true; // 被我们隐藏的旧 AI 楼
   // ST 原生系统楼带 extra.type(narrator/sys 等);真实回复(可见或被 /hide)无 type。
   if (m.is_system && m.extra?.type) return false;
@@ -294,13 +423,34 @@ export function resolveKeepStart(chat: STMessage[]): number {
   return aiIdx[aiIdx.length - keep];
 }
 
+/** 当前森林里的导入历史覆盖范围。节点即使已被更高层总结收纳,其接管范围仍然有效。 */
+function importedHistoryRanges(): Array<[number, number]> {
+  return memory.summaries
+    .filter(s => s.imported && Number.isFinite(s.importedFloorEnd))
+    .map(s => {
+      const start = Math.max(0, Math.floor(s.importedFloorStart ?? 0));
+      const end = Math.max(start, Math.floor(s.importedFloorEnd ?? start));
+      return [start, end] as [number, number];
+    });
+}
+
+function floorInImportedRanges(floor: number, ranges: Array<[number, number]>): boolean {
+  return ranges.some(([start, end]) => floor >= start && floor <= end);
+}
+
+function importedHistoryCovers(floor: number): boolean {
+  return floorInImportedRanges(floor, importedHistoryRanges());
+}
+
 /**
  * 找出"待摘要"的 AI 楼层:AI 楼且没有有效叶子(无叶 / 陈旧)。由旧到新。
  * 新消息、regenerate 新 swipe、编辑过的楼,都因 leafValid=false 自然落入。
  */
 export function pendingAiFloors(chat: STMessage[]): number[] {
   const out: number[] = [];
+  const imported = importedHistoryRanges();
   for (let i = 0; i < chat.length; i++) {
+    if (floorInImportedRanges(i, imported)) continue;
     if (isAiFloor(chat[i]) && !leafValid(chat[i])) out.push(i);
   }
   return out;
@@ -323,8 +473,19 @@ export function holesExceptLast(chat: STMessage[]): number[] {
   return pendingAiFloors(chat).filter(i => i < lastAi);
 }
 
-// 提示楼正文里的固定句,既给用户看,也用作「末楼是否已是本提示楼」的去重哨兵
-const BACKLOG_NOTICE_SENTINEL = 'Đã chặn lượt tạo văn bản này';
+/**
+ * regenerate/swipe 只有在聊天末尾实际是 AI 楼时才代表“正在改写末楼”。
+ * 若末尾是用户楼(例如失败后恢复生成),前一条 AI 已稳定,不能因为 type 字符串而跳过。
+ */
+function shouldSkipLastAiForGeneration(chat: STMessage[], type: string | undefined): boolean {
+  if (type !== 'regenerate' && type !== 'swipe') return false;
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const message = chat[i];
+    if (!message || message.extra?.bbs_omit) continue;
+    return isAiFloor(message);
+  }
+  return false;
+}
 
 /**
  * 「开场白待摘」场景:最新 AI 楼是**全对话第一条 AI 楼(开场白)**、尚未摘要、且正文无时间标签。
@@ -345,6 +506,7 @@ export function openingPendingFloor(chat: STMessage[]): number {
   for (let i = lastAi - 1; i >= 0; i--) {
     if (isAiFloor(chat[i])) return -1; // 之前还有别的 AI tầng → 不是开场白
   }
+  if (importedHistoryCovers(lastAi)) return -1; // 已由导入历史接管,不再为开场白单独造叶子
   if (leafValid(chat[lastAi])) return -1; // 已摘 → 锚点已在
   const tag = parseTimeRange(clampToTimeTags(chat[lastAi].mes));
   if (tag.start && tag.end) return -1; // 开场白自带时间标签 → 主模型能读,不必先摘
@@ -355,10 +517,9 @@ export function openingPendingFloor(chat: STMessage[]): number {
  * 生成拦截器:每次「产出新正文」的生成前,守住不变式「除最后一条 AI 外其余都必须有摘要」。
  * 判据 = holesExceptLast(末尾 AI 之前的待摘楼层),按数量分流:
  *  - 0 个 → 放行。
- *  - 恰好 1 个 → 看那唯一的洞是否正在后台生成摘要(currentRun 非空):
- *      · 在飞 → toast 提示并 await 它结束(promise 永不 reject,不会卡死);完成后重判,洞填上则放行,否则拦截。
- *      · 不在飞 → 直接拦截(后台没在补它,等也没意义)。
- *  - >1 个 → 直接拦截(不等待;多个洞交给后台 maybeSummarizePrevAi「最早优先」逐条补,用户补完再重发)。
+ *  - 恰好 1 个 → 等待正在后台生成的摘要;若事件时序未启动它,拦截器自行补这一楼。
+ *    完成后重判,洞填上则启动最新稳定楼摘要;确认摘要请求已发起后放行,否则拦截。
+ *  - >1 个 → 直接拦截,且不启动新的自动补摘;由用户自行选择逐楼补摘或批量补摘。
  * 拦截 = abort(true) + /sendas 插提示楼。
  *
  * 关键时序/口径(改前务必理解,否则极易复发并行 bug):
@@ -385,6 +546,8 @@ export async function handleGenerationIntercept(
   if (!ctx) return false;
   if (!ctx.getCurrentChatId?.()) return false; // 欢迎页:无聊天不拦
   const chat = ctx.chat ?? [];
+  normalizeBacklogNotices(chat); // 兼容升级前已存在但尚未标记的提示楼
+  const skipLastAi = shouldSkipLastAiForGeneration(chat, type);
 
   // 开场白特判(不拦,只等):开场白无时间标签、又还没摘时,先摘它建立时间锚点,再放行首次生成。
   // 否则主模型与开场白摘要会各自凭空编一个开场时间,导致正文与摘要时间对不上(用户实测)。
@@ -403,16 +566,29 @@ export async function handleGenerationIntercept(
   }
 
   let holes = holesExceptLast(chat);
-  if (holes.length < 1) return false; // 无洞:放行
+  if (holes.length < 1) {
+    // 确保最新稳定 AI 楼已进入后台摘要;只有聊天末尾实际是 AI 时才跳过正在改写的末楼。
+    // 通常事件监听器已经启动了它,busy 守卫会自动去重;这里是时序兜底。
+    void maybeSummarizePrevAi(skipLastAi);
+    return false;
+  }
 
-  // 恰好 1 个洞,且它正在后台生成 → 等它,等完重判(成功放行 / 失败落到拦截)。
+  // 恰好 1 个洞:优先等后台任务;若事件时序未启动且引擎空闲,拦截器自行补。
   if (holes.length === 1) {
     const inflight = currentSummaryPromise();
     if (inflight) {
       toast('Đang bổ sung tóm tắt tầng trước, vui lòng đợi...', 'info');
       await inflight;
-      holes = holesExceptLast(chat);
-      if (holes.length < 1) return false; // 补完,洞没了 → 放行
+    } else if (!busy) {
+      toast('Đang bổ sung tóm tắt cho tầng trước, vui lòng đợi…', 'info');
+      await runSummary(holes[0]);
+    }
+    holes = holesExceptLast(chat);
+    if (holes.length < 1) {
+      // 摘要在真正发 API 前还要异步读取世界书等上下文。若直接放行,正文生成可能抢先开始,
+      // 导致最新稳定楼的摘要请求未能启动。这里只等请求实际发起,不等摘要完成。
+      await maybeSummarizePrevAi(skipLastAi, true);
+      return false;
     }
   }
 
@@ -429,13 +605,16 @@ export async function handleGenerationIntercept(
     // 多行靠 {{newline}} 宏(sendMessageAs 走 substituteParams 会还原成换行)
     const text = [
       `【Bách Bảo Thư】${BACKLOG_NOTICE_SENTINEL}`,
-      `Chuyện gì đã xảy ra: Vì các tầng trước có tầng chưa được tóm tắt, để đảm bảo tính liên tục của cốt truyện, bạn cần bổ sung tóm tắt cho tầng đó trước khi tiếp tục gửi tin nhắn`,
-      `Cần làm gì: Nhấn vào đũa phép ở góc dưới bên trái, mở giao diện Bách Bảo Thư, ở trang đầu tiên sẽ hiển thị 'Tầng chưa tóm tắt', nhấn vào số tầng để tự động bổ sung`,
-      `Bổ sung thất bại: Phần lớn do lỗi API, hãy thử các API khác nhau`,
-      `Bổ sung thành công: Sau khi bổ sung thành công, chỉ cần xóa tầng thông báo này đi là có thể tiếp tục tạo văn bản bình thường`
+      `Chuyện gì đã xảy ra: Vì phía trước có tầng chưa được tóm tắt, để đảm bảo tính liền mạch của cốt truyện, bạn cần bổ sung tóm tắt cho tầng đó rồi mới tiếp tục gửi tin nhắn được`,
+      `Nên làm gì: Nhấn vào đũa phép ở góc dưới bên trái, mở giao diện Bách Bảo Thư, ở mục “Tầng chưa tóm tắt” tại trang đầu tiên, bổ sung từng tầng, hoặc dùng “Bổ sung tóm tắt hàng loạt” để xử lý một lần`,
+      `Bổ sung thất bại: Phần lớn là do vấn đề API, hãy thử nhiều API khác nhau`,
+      `Bổ sung thành công: Sau khi bổ sung thành công, chỉ cần xóa tầng nhắc nhở này đi là có thể tiếp tục tạo bình thường`
     ].join('{{newline}}');
     try {
       await exec(`/sendas name="Bách Bảo Thư" ${text}`);
+      // /sendas 产物在 ST 中是普通非用户消息(is_system=false、无 extra.type),必须主动标记,
+      // 否则它会被下一轮当成真实 AI 楼再次要求补摘。
+      normalizeBacklogNotices(chat);
     } catch (e) {
       engineState.lastError = `Chèn tầng nhắc nhở tồn đọng thất bại: ${e instanceof Error ? e.message : String(e)}`;
     }
@@ -452,11 +631,12 @@ async function afterSummaryHideAndInject(chat: STMessage[]): Promise<void> {
 /**
  * 对外的「检测一次隐藏」:按当前叶子覆盖情况同步滑动窗口隐藏 + 刷新注入。
  * 供迁移等批量写入叶子后调用,复用摘要收尾同一套逻辑;守卫与摘要流程一致
- * (引擎在此聊天不生效 / 自动摘要关闭则不隐藏,仅刷新注入)。
+ * (引擎在此聊天不生效 / 自动摘要关闭则不隐藏,仅刷新注入)。force=true 供用户主动导入/删除
+ * 旧总结时立即同步覆盖范围,不受自动摘要开关影响。
  */
-export async function syncHiddenNow(): Promise<void> {
+export async function syncHiddenNow(force = false): Promise<void> {
   const chat = getContext()?.chat ?? [];
-  if (engineActiveHere() && apiSettings.autoSummaryEnabled) {
+  if (force || (engineActiveHere() && apiSettings.autoSummaryEnabled)) {
     await afterSummaryHideAndInject(chat);
   } else {
     refreshInjection();
@@ -496,9 +676,34 @@ export async function summarizeFloor(floor: number): Promise<void> {
   const ctx = getContext();
   if (!ctx) return;
   const chat = ctx.chat ?? [];
+  if (importedHistoryCovers(floor)) return;
   if (!isAiFloor(chat[floor]) || leafValid(chat[floor])) return;
   await runSummary(floor);
   await afterSummaryHideAndInject(chat);
+}
+
+/**
+ * 手动重新生成某楼现有摘要。
+ * 旧叶子保留到新请求成功后才替换;失败时原摘要与派生状态不变。
+ * 重摘保留叶子 id,避免后续计划引用失效;包含该叶子的上层总结会在落叶时失效移除。
+ * 此操作只重做当前叶子,不额外触发上层总结请求。
+ */
+export async function regenerateFloor(floor: number): Promise<boolean> {
+  if (!engineActiveHere()) return false;
+  if (busy) return false;
+  const ctx = getContext();
+  if (!ctx) return false;
+  const chat = ctx.chat ?? [];
+  if (!isAiFloor(chat[floor]) || !leafValid(chat[floor])) return false;
+  const oldLeaf = getLeaf(chat[floor]);
+  if (!oldLeaf) return false;
+
+  try {
+    await runSummary(floor, { replaceLeaf: oldLeaf, checkResummary: false });
+    return getLeaf(chat[floor]) !== oldLeaf && !engineState.lastError;
+  } finally {
+    await afterSummaryHideAndInject(chat);
+  }
 }
 
 /**
@@ -537,33 +742,69 @@ export async function setFloorOmit(floor: number, on: boolean): Promise<void> {
 }
 
 /**
- * 自动触发的单楼增量摘要:**最早待摘优先**,一次只摘一条。
+ * 自动触发的单楼摘要:**最早待摘优先**,一次最多处理一楼。
  * @param skipLastAi true 时跳过正在操作的末尾 AI 消息(翻页/重新生成场景),它不参与目标选取。
+ * @param waitUntilRequestStarts true 时只等到摘要 API 请求实际发起,随后让摘要在后台完成。
  *
  * 不变式:除最后一条 AI 外,其余 AI 楼都应有摘要。为此目标取「可摘范围内最早的待摘 AI 楼」,
  * 而非「上一条」——否则前面有失败楼(洞)时,新楼会越过它先摘,导致倒序(计划漏删等)。
  *  - 发消息:可摘范围 = 直到最后一条 AI 楼。skipLastAi=false。
  *  - 翻页/重新生成:末尾 AI 正在被改写,排除它,范围 = 直到之前那条 AI。skipLastAi=true。
- * 配合生成拦截(有洞且未补完前不放行),每轮补一条也不会让洞越积越多。
+ * 若存在多个旧洞,不自动消耗额度:直接早退,交给拦截器提示用户选择逐楼或批量补摘。
+ * 只有正常的最新楼、或唯一旧洞会自动处理。唯一旧洞补完后,拦截器会另启最新稳定楼的
+ * 单次后台摘要,恢复「摘要与正文生成并行」的正常节奏。
  */
-export async function maybeSummarizePrevAi(skipLastAi: boolean): Promise<void> {
+export async function maybeSummarizePrevAi(
+  skipLastAi: boolean,
+  waitUntilRequestStarts = false,
+): Promise<void> {
+  const ctx = getContext();
+  const chat = ctx?.chat ?? [];
   if (!engineActiveHere()) return;
   if (!apiSettings.autoSummaryEnabled) return;
   if (busy) return;
-  const ctx = getContext();
   if (!ctx) return;
-  const chat = ctx.chat ?? [];
   if (chat.length === 0) return;
+
+  const holes = holesExceptLast(chat);
+  if (holes.length > 1) {
+    console.log('[Bách Bảo Thư] Nhiều lỗ hổng tóm tắt, dừng bổ sung tự động, để người dùng xử lý thủ công:', holes);
+    return;
+  }
 
   // 可摘范围上界:发消息=最后一条 AI;翻页/重生=之前那条 AI(末尾易变,排除)。
   const ceiling = prevAiFloor(chat, skipLastAi);
   if (ceiling < 0) return;
+
   // 范围内最早的待摘 AI 楼(洞优先);没有则仅跑收尾(隐藏窗口可能变化)。
-  const target = pendingAiFloors(chat).find(f => f <= ceiling);
+  const pending = pendingAiFloors(chat);
+  const target = pending.find(f => f <= ceiling);
   if (target === undefined) {
     await afterSummaryHideAndInject(chat);
     return;
   }
+
+  if (waitUntilRequestStarts) {
+    let markStarted: () => void = () => {};
+    const started = new Promise<'request-started'>(resolve => {
+      markStarted = () => resolve('request-started');
+    });
+    const run = runSummary(target, { onRequestStart: markStarted });
+    void run
+      .then(async () => {
+        await afterSummaryHideAndInject(chat);
+      })
+      .catch(e => {
+        engineState.lastError = e instanceof Error ? e.message : String(e);
+      });
+    // 早退/失败时 run 会先完成,不会因为启动屏障未触发而卡住正文生成。
+    await Promise.race([
+      started,
+      run.then(() => 'run-finished' as const),
+    ]);
+    return;
+  }
+
   await runSummary(target);
   await afterSummaryHideAndInject(chat);
 }
@@ -612,6 +853,7 @@ export function coalesceRanges(indices: number[]): Array<[number, number]> {
 async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
   const keepStart = resolveKeepStart(chat);
   const covered = coveredSet(chat);
+  const imported = importedHistoryRanges();
   const ctx = getContext();
   if (!ctx) return;
 
@@ -620,7 +862,9 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
   for (let i = 0; i < chat.length; i++) {
     const m = chat[i];
     if (!m) continue;
-    const shouldHide = i < keepStart && covered.has(i);
+    // 用户明确把一段旧剧情交给“导入历史”接管时,整段都隐藏,不再受最近窗口保留数影响,
+    // 否则导入正文会与窗口内旧原文重复注入。删除导入节点后会自动走下面的 unhide。
+    const shouldHide = covered.has(i) && (i < keepStart || floorInImportedRanges(i, imported));
     if (shouldHide) {
       if (!m.extra?.bbs_hidden || m.is_system !== true) toHide.push(i);
     } else if (m.extra?.bbs_hidden) {
@@ -750,9 +994,32 @@ async function sendAndParse<T>(
  *  - 真正的请求/落盘在 runSummaryInner;它内部已 try/catch,promise 永不 reject → 拦截器 await 不会卡死。
  * 注:早退(busy/非 AI 楼等)也会经历「置 p → 立即 finally 清回 null」,只是 p 几乎瞬间 resolve,不构成有效在飞。
  */
-export function runSummary(aiFloor: number): Promise<void> {
-  const p = runSummaryInner(aiFloor).finally(() => {
-    if (currentRun === p) currentRun = null;
+interface RunSummaryOptions {
+  replaceLeaf?: LeafExtra;
+  checkResummary?: boolean;
+  /** 内部启动屏障:摘要上下文准备完毕、即将调用 API 时触发。 */
+  onRequestStart?: () => void;
+}
+
+export function runSummary(aiFloor: number, options: RunSummaryOptions = {}): Promise<void> {
+  const runId = ++summaryRunSeq;
+  const chatId = getContext()?.getCurrentChatId?.() ?? '';
+  const ownsFloorState = !!chatId && !busy && !currentRun;
+  if (ownsFloorState) {
+    floorBackfillOwnerRunId = runId;
+    floorBackfillState.running = true;
+    floorBackfillState.floor = aiFloor;
+    floorBackfillState.chatId = chatId;
+  }
+  const p = runSummaryInner(aiFloor, options).finally(() => {
+    const ownsCurrentRun = currentRun === p;
+    if (ownsCurrentRun) currentRun = null;
+    if (floorBackfillOwnerRunId === runId) {
+      floorBackfillOwnerRunId = null;
+      floorBackfillState.running = false;
+      floorBackfillState.floor = null;
+      floorBackfillState.chatId = '';
+    }
   });
   currentRun = p;
   return p;
@@ -773,6 +1040,11 @@ function floorTargets(chat: STMessage[], aiFloor: number, covered: Set<number>):
   return targets;
 }
 
+/** 重摘已有叶子时只看目标楼之前的覆盖状态,避免旧叶子挡掉自己的前置用户消息。 */
+function coveredBeforeFloor(chat: STMessage[], floor: number): Set<number> {
+  return coveredSet(chat.slice(0, Math.max(0, floor)));
+}
+
 /**
  * 把一份 AI delta 固化成叶子并落到某 AI 楼(单楼与批量共用,保证两路径落叶口径一致)。
  *  - 时间:优先读该楼正文 <bbs_start>/<bbs_end> 标签(权威锚点);缺的那端用 AI 补的兜底。
@@ -785,41 +1057,54 @@ function applyLeafForFloor(
   aiFloor: number,
   delta: SummaryDelta,
   stateBefore: ReturnType<typeof deriveMemory>,
+  replaceLeaf?: LeafExtra,
 ): void {
+  if (!chat[aiFloor]) {
+    throw new Error(`Ghi lá tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc yêu cầu)`);
+  }
+  if (replaceLeaf && getLeaf(chat[aiFloor]) !== replaceLeaf) {
+    throw new Error(`Tóm tắt lại thất bại: tóm tắt gốc của tầng #${aiFloor} đã thay đổi trong lúc yêu cầu`);
+  }
   // 时间锚点:从该楼正文标签读起止(先裁剪到正文段,跳过思维链/状态栏里混入的同名标签)
   const tag = parseTimeRange(clampToTimeTags(chat[aiFloor].mes));
 
   // 未了结计划的有序列表:顺序即提示词里的 p1/p2…,用于把 resolve 短序号翻译成稳定 id
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
-  const storedDelta = finalizeDelta(delta, openPlansOrdered);
+  // 生活小档案当前列表:顺序即提示词里的 d1/d2…,用于把 update/archive/remove 短序号翻译成稳定 id
+  const storedDelta = finalizeDelta(delta, openPlansOrdered, stateBefore.lifeDetails);
 
   // 时间起止:标签优先(与新剧情同源不漂移);标签缺的那端用 AI 补的 timeStart/timeEnd 兜底。
-  const timeStart = tag.start || delta.timeStart?.trim() || undefined;
-  const timeEnd = tag.end || delta.timeEnd?.trim() || delta.time?.trim() || undefined;
+  const timeStart = tag.start || llmOptionalScalar(delta.timeStart) || undefined;
+  const timeEnd = tag.end || llmOptionalScalar(delta.timeEnd) || llmOptionalScalar(delta.time) || undefined;
   // 状态当前时间(覆盖型):用结束时间(本段最后时刻);取不到则保留既有状态。
   if (timeEnd) storedDelta.time = timeEnd;
 
   const leaf: LeafExtra = {
-    id: makeLeafId(),
-    text: (delta.summary ?? '').trim(),
+    id: replaceLeaf?.id ?? makeLeafId(),
+    text: llmString(delta.summary),
     delta: storedDelta,
     timeStart,
     timeEnd,
-    createdAt: Date.now(),
+    createdAt: replaceLeaf?.createdAt ?? Date.now(),
     // 记录生成时所在页码,供 leafValid 判定归属(翻到别页时不串扰);缺 swipe_id 按第一页 0
-    swipe: typeof chat[aiFloor].swipe_id === 'number' ? chat[aiFloor].swipe_id : 0,
+    swipe: replaceLeaf?.swipe ?? (typeof chat[aiFloor].swipe_id === 'number' ? chat[aiFloor].swipe_id : 0),
     v: 1,
   };
+  if (replaceLeaf) invalidateSummaryAncestors(replaceLeaf.id);
   chat[aiFloor].extra = { ...(chat[aiFloor].extra ?? {}), bbs_leaf: leaf };
+  // 叶子正文/摘要已变 → 召回读到的向量内容会变,立即失效召回缓存(防重生成/翻页复用旧召回)。
+  invalidateRecallCache();
 
-  // 把本楼物品净变动写进正文 </bbs_end> 之后(<bbs_items> 旁注,正则隐藏、不进副API摘要)。
-  // 用 stateBefore.items(本楼之前的物品)作基准算 from→to;无变动则只清旧块。
-  const changes = itemChangesOf(storedDelta, stateBefore.items, timeEnd || timeStart || '');
-  let mes = writeItemLogTag(chat[aiFloor].mes, fmtItemLogInline(changes));
-  // 自定义变量净变动同样写进正文 <bbs_vars>(紧随物品块,正则隐藏、不进副API摘要),
-  // 让窗口内全文楼层的主模型看到「本楼已改过这些变量」,防重复改(与物品旁注同机制)。
-  mes = writeVarLogTag(mes, fmtVarOpsInline(storedDelta.varOps));
-  setMessageText(chat[aiFloor], mes);
+  if (!apiSettings.summaryOnlyMode) {
+    // 把本楼物品净变动写进正文 </bbs_end> 之后(<bbs_items> 旁注,正则隐藏、不进副API摘要)。
+    // 用 stateBefore.items(本楼之前的物品)作基准算 from→to;无变动则只清旧块。
+    const changes = itemChangesOf(storedDelta, stateBefore.items, timeEnd || timeStart || '');
+    let mes = writeItemLogTag(chat[aiFloor].mes, fmtItemLogInline(changes));
+    // 自定义变量净变动同样写进正文 <bbs_vars>(紧随物品块,正则隐藏、不进副API摘要),
+    // 让窗口内全文楼层的主模型看到「本楼已改过这些变量」,防重复改(与物品旁注同机制)。
+    mes = writeVarLogTag(mes, fmtVarOpsInline(storedDelta.varOps));
+    setMessageText(chat[aiFloor], mes);
+  }
 }
 
 /**
@@ -831,11 +1116,15 @@ async function summarizeFloorWork(
   chat: STMessage[],
   aiFloor: number,
   sender: { send: (messages: ChatMsg[]) => Promise<string>; label: string },
+  options: Pick<RunSummaryOptions, 'replaceLeaf' | 'onRequestStart'> = {},
 ): Promise<void> {
   const ctx = getContext();
   if (!ctx) throw new Error('Không có ngữ cảnh ST');
+  if (!chat[aiFloor]) {
+    throw new Error(`Tóm tắt thất bại: tầng #${aiFloor} không còn tồn tại (có thể đã bị xóa trong lúc yêu cầu)`);
+  }
 
-  const covered = coveredSet(chat);
+  const covered = options.replaceLeaf ? coveredBeforeFloor(chat, aiFloor) : coveredSet(chat);
   const targets = floorTargets(chat, aiFloor, covered);
   const content = renderMessages(chat, targets, ctx.name1, ctx.name2);
 
@@ -858,10 +1147,13 @@ async function summarizeFloorWork(
     char: ctx.name2,
     time: stateBefore.state.time,
     location: stateBefore.state.location,
+    sceneFocus: stateBefore.state.sceneFocus,
+    lifeDetails: stateBefore.lifeDetails,
+    protagonist: stateBefore.protagonist,
     items: stateBefore.items.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })),
     itemLog: stateBefore.itemLog,
     scenes: stateBefore.scenes.map(s => ({ path: s.path, desc: s.desc })),
-    npcs: stateBefore.npcs.map(n => ({ name: n.name, gender: n.gender, title: n.title, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location })),
+    npcs: stateBefore.npcs.map(n => ({ name: n.name, gender: n.gender, age: n.age, ageTime: n.ageTime, relation: n.relation, ties: n.ties, title: n.title, important: n.important, outfit: n.outfit, condition: n.condition, follow: n.follow, location: n.location })),
     openPlans: openPlansOrdered.map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime })),
     // 近期已完成计划:与注入端同口径,截止点用本楼之前的状态(不泄漏未来)
     resolvedPlans: selectRecentResolvedPlans(stateBefore.plans, apiSettings.recentResolvedPlansCount),
@@ -885,16 +1177,18 @@ async function summarizeFloorWork(
     { role: 'system', content: THINKING_CHECKLIST },
     { role: 'assistant', content: THINKING_PREFILL },
   );
+  options.onRequestStart?.();
   const delta = await sendAndParse(sender.send, messages, raw => {
     console.log('[Bách Bảo Thư] Phản hồi tóm tắt thô (chưa làm sạch):\n', raw);
     const d = extractJsonObject<SummaryDelta>(raw);
-    if (!d || !d.summary) {
+    const summary = llmString(d?.summary);
+    if (!d || !summary) {
       throw new Error(raw.trim() ? 'Tóm tắt thất bại: AI xin lỗi hoặc sai định dạng' : 'Tóm tắt thất bại: AI phản hồi rỗng');
     }
-    return d as SummaryDelta & { summary: string };
+    return { ...d, summary } as SummaryDelta & { summary: string };
   });
 
-  applyLeafForFloor(chat, aiFloor, delta, stateBefore);
+  applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf);
   engineState.lastRunAt = Date.now();
 
   // 立刻反映到派生与注入;落盘走防抖(隐藏由收尾的 syncWindowHiddenState 统一负责)
@@ -904,8 +1198,7 @@ async function summarizeFloorWork(
   scheduleVectorIndex(); // 新叶子 → 防抖同步进向量库(失败静默,不影响摘要)
 }
 
-async function runSummaryInner(aiFloor: number): Promise<void> {
-  console.log('[Bách Bảo Thư] runSummary tầng', aiFloor, '| busy =', busy);
+async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {}): Promise<void> {
   if (!engineActiveHere()) { console.log('[Bách Bảo Thư] runSummary thoát sớm: công tắc chính tiện ích tắt hoặc nhân vật bị loại trừ'); return; }
   if (busy) { console.log('[Bách Bảo Thư] runSummary thoát sớm: busy'); return; }
   const sender = resolveSender('summary');
@@ -918,15 +1211,19 @@ async function runSummaryInner(aiFloor: number): Promise<void> {
   if (!ctx) return;
   const chat = ctx.chat ?? [];
   if (!isAiFloor(chat[aiFloor])) { console.log('[Bách Bảo Thư] runSummary thoát sớm: không phải tầng AI', aiFloor); return; }
+  if (options.replaceLeaf && getLeaf(chat[aiFloor]) !== options.replaceLeaf) {
+    engineState.lastError = `Tóm tắt lại thất bại: tóm tắt gốc của tầng #${aiFloor} đã thay đổi`;
+    return;
+  }
   console.log('[Bách Bảo Thư] runSummary chuẩn bị gửi yêu cầu,', sender.label);
 
   busy = true;
   engineState.running = true;
   engineState.lastError = '';
   try {
-    await summarizeFloorWork(chat, aiFloor, sender);
+    await summarizeFloorWork(chat, aiFloor, sender, options);
     // 摘要积累到阈值则触发总结
-    await checkResummary();
+    if (options.checkResummary !== false) await checkResummary();
   } catch (e) {
     engineState.lastError = e instanceof Error ? e.message : String(e);
   } finally {
@@ -1050,10 +1347,15 @@ async function summarizeBatchWork(
     if (floors.length !== block.length) {
       throw new Error(`Tóm tắt lô thất bại: trả về ${floors.length} tầng, kỳ vọng ${block.length} tầng`);
     }
-    if (floors.some(f => !f || !f.summary)) {
+    const cleaned = floors.map(f => {
+      if (!f || typeof f !== 'object') return null;
+      const summary = llmString(f.summary);
+      return summary ? { ...f, summary } : null;
+    });
+    if (cleaned.some(f => !f)) {
       throw new Error('Tóm tắt lô thất bại: có tầng thiếu summary');
     }
-    return floors;
+    return cleaned as Array<SummaryDelta & { summary: string }>;
   });
 
   // 逐楼落叶(块内顺序,严格按 block 升序)。批量只取 summary + 起止时间:
@@ -1163,6 +1465,11 @@ export async function batchBackfill(opts: BatchBackfillOpts = {}): Promise<Batch
  */
 export function coveredSet(chat: STMessage[]): Set<number> {
   const covered = new Set<number>();
+  for (const [start, end] of importedHistoryRanges()) {
+    for (let i = start; i <= Math.min(end, chat.length - 1); i++) {
+      if (!chat[i]?.extra?.bbs_omit) covered.add(i); // 番外楼仍遵守“完全忽略”,不因导入范围而被隐藏
+    }
+  }
   let segStart = 0;
   for (let i = 0; i < chat.length; i++) {
     if (!isAiFloor(chat[i])) continue;
@@ -1175,9 +1482,11 @@ export function coveredSet(chat: STMessage[]): Set<number> {
   return covered;
 }
 
-/** 某层级触发压缩所需的阈值:叶子层用 leafBatchThreshold,其余用 resummaryThreshold */
+/** 某层级触发压缩所需的阈值:L0→L1、L1→L2、L2+ 分开控制,避免高层长文本按 7 条堆积。 */
 function thresholdForLevel(level: number): number {
-  return level === 0 ? apiSettings.leafBatchThreshold : apiSettings.resummaryThreshold;
+  if (level === 0) return apiSettings.leafBatchThreshold;
+  if (level === 1) return apiSettings.resummaryThreshold;
+  return apiSettings.higherResummaryThreshold;
 }
 
 /**
@@ -1190,8 +1499,8 @@ function thresholdForLevel(level: number): number {
 function joinNodesForResummary(nodes: Array<{ text: string; timeStart?: string; timeEnd?: string }>): string {
   return nodes
     .map((n, i) => {
-      const start = n.timeStart?.trim();
-      const end = n.timeEnd?.trim();
+      const start = llmOptionalScalar(n.timeStart);
+      const end = llmOptionalScalar(n.timeEnd);
       let time = '';
       if (start && end) time = start === end ? `(${start}) ` : `(${start} – ${end}) `;
       else if (start || end) time = `(${start || end}) `;
@@ -1221,21 +1530,21 @@ function rootsAtLevel(level: number, chat: STMessage[]): RootView[] {
       if (!leafValid(chat[i])) continue;
       const lf = getLeaf(chat[i]) as LeafExtra;
       if (collected.has(lf.id)) continue; // 已被某 L1 收纳
-      out.push({ id: lf.id, text: lf.text, createdAt: lf.createdAt, timeStart: lf.timeStart, timeEnd: lf.timeEnd }); // 已按楼层序
+      out.push({ id: lf.id, text: llmString(lf.text), createdAt: lf.createdAt, timeStart: llmOptionalScalar(lf.timeStart), timeEnd: llmOptionalScalar(lf.timeEnd) }); // 已按楼层序
     }
     return out;
   }
   return memory.summaries
     .filter(s => s.level === level && !collected.has(s.id))
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-    .map(s => ({ id: s.id, text: s.text, createdAt: s.createdAt, timeStart: s.timeStart, timeEnd: s.timeEnd }));
+    .map(s => ({ id: s.id, text: llmString(s.text), createdAt: s.createdAt, timeStart: llmOptionalScalar(s.timeStart), timeEnd: llmOptionalScalar(s.timeEnd) }));
 }
 
 /**
  * 可逆层级压缩(不删底层)。
  * 从最低层往上逐层检查:某层「未被收纳的根节点」攒够该层阈值时,
  * 用 AI 把这批的**叙事文本**融合成一条上层节点,childIds 收纳它们(底层全部保留)。
- * 一次调用会向上连锁(加叶子→可能生 L1→可能生 L2…),用同一套双阈值递归。
+ * 一次调用会向上连锁(加叶子→可能生 L1→可能生 L2…),按各层阈值递归。
  */
 export async function checkResummary(): Promise<number> {
   if (!engineActiveHere()) return 0;
@@ -1253,7 +1562,11 @@ export async function checkResummary(): Promise<number> {
     if (!threshold || threshold < 2) continue;
 
     const roots = rootsAtLevel(level, chat);
-    if (roots.length < threshold) continue;
+    // 叶子层(L0→L1)保留最近 N 条不压:门槛抬到 阈值+保留数,但下面仍只压最旧的 阈值 条,
+    // newest 的 N 条自然留作根、继续被逐条注入,避免「一次全压塌成 L1」的注入断崖。
+    // 仅 level 0 生效(更高层已是压缩散文,再留无意义);keep=0 即退回旧行为。
+    const keep = level === 0 ? Math.max(0, apiSettings.leafKeepRecent) : 0;
+    if (roots.length < threshold + keep) continue;
 
     const sender = resolveSender('resummary');
     if ('error' in sender) {
@@ -1275,12 +1588,13 @@ export async function checkResummary(): Promise<number> {
       const delta = await sendAndParse(sender.send, messages, raw => {
         console.log('[Bách Bảo Thư] Phản hồi tổng kết thô (chưa làm sạch):\n', raw);
         const d = extractJsonObject<{ summary?: string }>(raw);
-        if (!d?.summary) {
+        const summary = llmString(d?.summary);
+        if (!summary) {
           // 输出层级 level+1:为 1 是普通总结,≥2 是二次总结;有文本=掉格式,空白=空回
           const what = level + 1 === 1 ? 'Tổng kết' : 'Tổng kết cấp hai';
           throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI phản hồi rỗng`);
         }
-        return d as { summary: string };
+        return { summary };
       });
 
       // 生成上层节点收纳这批(**不删 batch**),时间戳取批内最新,排在它们之后
@@ -1335,7 +1649,7 @@ function collectSelectableNodes(chat: STMessage[]): Map<string, SelectableNode> 
     if (!leafValid(chat[i])) continue;
     const lf = getLeaf(chat[i]) as LeafExtra;
     leafFloor.set(lf.id, i);
-    map.set(lf.id, { id: lf.id, text: lf.text, level: 0, timeStart: lf.timeStart, timeEnd: lf.timeEnd, floorLo: i, floorHi: i });
+    map.set(lf.id, { id: lf.id, text: llmString(lf.text), level: 0, timeStart: llmOptionalScalar(lf.timeStart), timeEnd: llmOptionalScalar(lf.timeEnd), floorLo: i, floorHi: i });
   }
   // comp:递归解析后代叶子楼层
   const byComp = new Map(memory.summaries.map(s => [s.id, s]));
@@ -1346,6 +1660,10 @@ function collectSelectableNodes(chat: STMessage[]): Map<string, SelectableNode> 
     if (lf !== undefined) { acc.push(lf); return; }
     const c = byComp.get(id);
     if (!c) return;
+    if (c.imported) {
+      acc.push(c.importedFloorStart ?? 0, c.importedFloorEnd ?? c.importedFloorStart ?? 0);
+      return;
+    }
     for (const cid of c.childIds ?? []) floorsOf(cid, seen, acc);
   };
   for (const s of memory.summaries) {
@@ -1353,7 +1671,7 @@ function collectSelectableNodes(chat: STMessage[]): Map<string, SelectableNode> 
     floorsOf(s.id, new Set(), floors);
     const lo = floors.length ? Math.min(...floors) : -1;
     const hi = floors.length ? Math.max(...floors) : -1;
-    map.set(s.id, { id: s.id, text: s.text, level: s.level, timeStart: s.timeStart, timeEnd: s.timeEnd, floorLo: lo, floorHi: hi });
+    map.set(s.id, { id: s.id, text: llmString(s.text), level: s.level, timeStart: llmOptionalScalar(s.timeStart), timeEnd: llmOptionalScalar(s.timeEnd), floorLo: lo, floorHi: hi });
   }
   return map;
 }
@@ -1426,11 +1744,12 @@ export async function summarizeSelected(nodeIds: string[]): Promise<{ made: numb
     const delta = await sendAndParse(sender.send, messages, raw => {
       console.log('[Bách Bảo Thư] Phản hồi tổng kết bắt buộc thô (chưa làm sạch):\n', raw);
       const d = extractJsonObject<{ summary?: string }>(raw);
-      if (!d?.summary) {
+      const summary = llmString(d?.summary);
+      if (!summary) {
         const what = level === 1 ? 'Tổng kết' : 'Tổng kết cấp hai';
         throw new Error(raw.trim() ? `${what} thất bại: AI xin lỗi hoặc sai định dạng` : `${what} thất bại: AI phản hồi rỗng`);
       }
-      return d as { summary: string };
+      return { summary };
     });
 
     // 时间范围:picked 已按楼层升序 → 首个有起始的作 start,末个有结束的作 end(同 checkResummary)
@@ -1484,12 +1803,13 @@ export async function resummarizeNow(): Promise<number> {
  */
 let reactTimer: ReturnType<typeof setTimeout> | null = null;
 function reactToChatMutation(syncHidden = false): void {
+  // 缓存立即失效、索引另行防抖；UI/派生重算仍按下方 200ms 合并。
+  scheduleVectorIndex();
   if (reactTimer) clearTimeout(reactTimer);
   reactTimer = setTimeout(() => {
     reactTimer = null;
     pruneBrokenComps(); // 叶子失效 → 删包含它的整条祖先压缩链
     recomputeDerived(); // 删叶/陈旧 → 物品/计划回退;UI(derivedMeta)更新
-    scheduleVectorIndex(); // 删楼/编辑/翻页 → 防抖对账向量库(删陈旧、补新)
     if (syncHidden && engineActiveHere() && apiSettings.autoSummaryEnabled) {
       void syncWindowHiddenState(getContext()?.chat ?? [])
         .catch(e => {
@@ -1517,23 +1837,27 @@ export function bindEngine(): void {
   const es = ctx.eventSource;
   const et = ctx.eventTypes;
 
+  normalizeBacklogNotices(ctx.chat ?? []);
   console.log('[Bách Bảo Thư] bindEngine thực thi, lắng nghe', et.USER_MESSAGE_RENDERED, et.GENERATION_STARTED);
 
-  // 发新消息:此刻末尾 AI 是「上一条已定稿」的回复,摘它。
+  // 发新消息:此刻末尾 AI 是「上一条已定稿」的回复,从最早缺口开始顺序追赶到它。
   es.on(et.USER_MESSAGE_RENDERED, () => {
     console.log('[Bách Bảo Thư] USER_MESSAGE_RENDERED → tóm tắt AI tầng trước');
     void maybeSummarizePrevAi(false);
   });
 
-  // 重新生成 / 翻页:GENERATION_STARTED 时末尾 AI 即将被改写(易变),跳过它,摘之前那条 AI。
+  // 重新生成 / 翻页:聊天末尾实际是 AI 时才视为正在改写并跳过;
+  // 末尾是用户楼时(如失败后恢复生成),前一条 AI 已稳定,仍应正常补摘。
   // ⚠️ 这里放行的 type(quiet/impersonate/continue)必须与 handleGenerationIntercept 第一道闸严格一致——
   //    两者口径一旦不同步,重生/翻页会出现「补摘」与「正文生成」并行(见拦截器注释的「关键时序/口径」)。
   if (et.GENERATION_STARTED) {
     es.on(et.GENERATION_STARTED, (type?: string, _opts?: unknown, dryRun?: boolean) => {
       if (dryRun) return;
       if (type === 'quiet' || type === 'impersonate' || type === 'continue') return; // 非真实新回复
-      console.log('[Bách Bảo Thư] GENERATION_STARTED → tóm tắt AI tầng kia, type =', type);
-      void maybeSummarizePrevAi(true);
+      const chat = getContext()?.chat ?? [];
+      const skipLastAi = shouldSkipLastAiForGeneration(chat, type);
+      console.log('[Bách Bảo Thư] GENERATION_STARTED → Tự động tóm tắt, type =', type, '| skipLastAi =', skipLastAi);
+      void maybeSummarizePrevAi(skipLastAi);
     });
   }
 
@@ -1561,7 +1885,10 @@ export function bindEngine(): void {
     es.on(et.CHAT_CHANGED, () => {
       // 记忆重载由 store 的 CHAT_CHANGED 监听负责;此处仅在其后刷新注入
       clearRecallInjection(); // 切聊天先抹掉上个聊天的召回残留(新聊天下次生成再重算)
-      setTimeout(() => refreshInjection(), 0);
+      setTimeout(() => {
+        normalizeBacklogNotices(getContext()?.chat ?? []);
+        refreshInjection();
+      }, 0);
     });
   }
 
@@ -1579,5 +1906,11 @@ export function bindEngine(): void {
       syncTimeTagRegex();
       refreshInjection();
     },
+  );
+
+  // 仅摘要模式切换后立即刷新持久化的 ST 提示槽;正文中的既有旁注不主动清理。
+  watch(
+    () => apiSettings.summaryOnlyMode,
+    () => refreshInjection(),
   );
 }

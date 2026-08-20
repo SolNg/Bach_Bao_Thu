@@ -11,11 +11,13 @@
  *  4. 保留 Horae 的优点:时间锚定、具象化、保留专有名词、正文不含 markdown。
  *
  * 占位符:{{user}} {{char}} {{state_time}} {{state_location}}
- *         {{items_block}} {{plans_block}} {{content}}
+ *         {{protagonist_block}} {{items_block}} {{plans_block}} {{content}}
  */
 
 import { apiSettings, type Verbosity } from '@/api/settings';
-import type { ItemLogEntry, JsonValue, MemPlan, PlanOutcome } from './types';
+import { fmtNpcSummaryList } from './npcRelations';
+import { RULE_COMPLETE_TIME_ANCHOR } from './timeTag';
+import type { ItemLogEntry, JsonValue, MemLifeDetail, MemPlan, MemProtagonist, PlanOutcome, SceneFocus } from './types';
 
 /** 一个可用占位符(宏):token 用于插入,desc 给用户看「这里会替换成什么」。 */
 export interface PromptMacro {
@@ -30,6 +32,7 @@ export const SUMMARY_MACROS: PromptMacro[] = [
   { token: '{{history_block}}', desc: 'Tóm tắt cốt truyện lịch sử trước hiệp này' },
   { token: '{{state_time}}', desc: 'Thời gian đã biết hiện tại' },
   { token: '{{state_location}}', desc: 'Địa điểm đã biết hiện tại' },
+  { token: '{{protagonist_block}}', desc: 'Hồ sơ khách quan hiện tại của nhân vật chính' },
   { token: '{{items_block}}', desc: 'Danh sách vật phẩm hiện có' },
   { token: '{{itemlog_block}}', desc: 'Biến động vật phẩm gần đây (sổ sách đã quyết toán)' },
   { token: '{{scenes_block}}', desc: 'Danh sách địa điểm đã biết (tránh ghi lặp lại)' },
@@ -50,12 +53,14 @@ export const RESUMMARY_MACROS: PromptMacro[] = [
   { token: '{{resummary_words}}', desc: 'Phạm vi số chữ mục tiêu của tổng kết (thay đổi theo mức chi tiết/ngắn gọn)' },
 ];
 
-/** 二次总结提示词可用的宏(比普通总结多一个动态目标字数 {{target}}) */
+/** 二次总结提示词可用的宏(动态字数区间随详细/精简档位变化) */
 export const RESUMMARY2_MACROS: PromptMacro[] = [
   { token: '{{user}}', desc: 'Tên nhân vật chính' },
   { token: '{{char}}', desc: 'Tên nhân vật' },
   { token: '{{content}}', desc: 'Nhiều đoạn chính văn tổng kết tầng trên cần dung hợp' },
-  { token: '{{target}}', desc: 'Số chữ mục tiêu (tính tự động theo quy mô đầu vào, thay đổi theo mức chi tiết/ngắn gọn)' },
+  { token: '{{target_min}}', desc: 'Số chữ tối thiểu (chi tiết là 40% đầu vào, ngắn gọn là 30%)' },
+  { token: '{{target_max}}', desc: 'Số chữ tối đa (chi tiết là 50% đầu vào, ngắn gọn là 40%)' },
+  { token: '{{target}}', desc: 'Tương thích mẫu tùy chỉnh cũ: tương đương số chữ tối đa {{target_max}}' },
 ];
 
 /**
@@ -87,33 +92,33 @@ Khi không chắc chắn, thà không ghi còn hơn là suy đoán hoặc ghi l�
 
 /** 物品规则(items 字段)。 */
 export const RULE_ITEMS = `═══ 【Quy tắc vật phẩm】(trường items, sàng lọc nghiêm ngặt) ═══
-Mặc định không ghi. Chỉ khi thỏa mãn đồng thời ba điều kiện sau mới ghi, thiếu một là bỏ:
-  ✓ Nhân vật chủ động thu nhận và có ý định giữ lại (mua, nhặt, được tặng, trộm, chế tạo)
-  ✓ Có ý nghĩa đối với cốt truyện (có thể giao dịch/sử dụng/có giá trị tình cảm/là manh mối/là vũ khí trang bị)
-  ✓ Thứ mà nhân vật sẽ mang theo hoặc cất giữ chuyên biệt
-Ba điều kiện trên đã loại trừ hầu hết đạo cụ môi trường, vật dụng thường ngày, đồ nội thất cố định, thức ăn đồ uống thông thường — những thứ này đều không thỏa mãn "chủ động thu nhận và giữ lại vật có ý nghĩa", không cần liệt kê từng cái. Chú ý thêm:
-  ✗ Trang phục đang mặc, thức ăn đồ uống thông thường (trừ khi là đạo cụ then chốt/thuốc độc/món ăn đặc biệt) mặc định không ghi. Trang phục hiện tại của nhân vật thuộc về "trạng thái tức thời", nếu đáng ghi thì ghi vào trường npcs.outfit của NPC tương ứng, không coi là vật phẩm.
-【Xử lý vật phẩm tiêu hao】
-  ✦ Dùng hết/uống hết/ăn hết → dùng remove để xóa toàn bộ vật phẩm, cấm đổi thành "chai rỗng" "hộp rỗng".
-  ✦ Tiêu hao một phần → dùng update để cập nhật số lượng.
-  ✦ Vật chứa thông thường xóa cùng đồ bên trong; vật chứa đặc biệt (bình ma thuật, hộp quý giá) mới ghi riêng.
+Mặc định không ghi. Chỉ ghi khi đồng thời thỏa mãn cả ba điều sau, thiếu một là bỏ:
+  ✓ Nhân vật chủ động thu nhận và có ý giữ lại (mua, nhặt, được tặng, trộm, chế tạo)
+  ✓ Có ý nghĩa với cốt truyện (có thể giao dịch/sử dụng/có giá trị tình cảm/là manh mối/là vũ khí trang bị)
+  ✓ Là thứ nhân vật sẽ mang đi hoặc cất giữ riêng
+Ba điều trên đã loại được phần lớn đạo cụ môi trường, đồ dùng thường ngày, nội thất cố định, đồ ăn thức uống thông thường — những thứ này đều không thỏa mãn "chủ động thu nhận và giữ lại vật có ý nghĩa", không cần liệt kê từng thứ. Lưu ý thêm:
+  ✗ Trang phục đang mặc trên người, đồ ăn thức uống thông thường (trừ khi là đạo cụ then chốt/thuốc độc/món ăn đặc biệt) mặc định không ghi. Trang phục đang mặc thuộc "trạng thái tức thời": {{user}} ghi vào protagonist.outfit, NPC ghi vào npcs.outfit tương ứng, không coi là vật phẩm.
+【Xử lý đồ tiêu hao】
+  ✦ Dùng hết/uống hết/ăn hết → dùng remove xóa cả vật phẩm, cấm đổi thành "chai rỗng", "hộp rỗng".
+  ✦ Tiêu hao một phần → dùng update cập nhật số lượng.
+  ✦ Vật chứa thông thường xóa cùng với thứ bên trong; chỉ vật chứa đặc biệt (bình phép thuật, hộp quý giá) mới ghi riêng.
 【Tính nhất quán của trạng thái】
   ✦ Trạng thái vật phẩm chỉ được thay đổi do các sự kiện được miêu tả rõ ràng trong hiệp này.
   ✦ Vật phẩm không được đề cập trong hiệp này → không viết bất kỳ lệnh items nào, giữ nguyên trạng thái tham khảo.
-  ✦ Cấm tự tưởng tượng vật phẩm "phục hồi" "bổ sung" "tự động xuất hiện".
-【Nghiêm cấm quyết toán lặp lại (Quan trọng)】 [Vật phẩm hiện có] ở trên là ảnh chụp nhanh trạng thái hiện tại đã được quyết toán đến thời điểm này, [Biến động vật phẩm gần đây] là lịch sử đã ghi sổ.
+  ✦ Cấm tự tưởng tượng vật phẩm "phục hồi", "bổ sung", "tự động xuất hiện".
+【Nghiêm cấm quyết toán lặp lại (Quan trọng)】 [Vật phẩm hiện có] ở trên là ảnh chụp trạng thái hiện tại đã quyết toán đến thời điểm này, [Biến động vật phẩm gần đây] là lịch sử đã ghi sổ.
   ✦ Những biến động này đều đã có hiệu lực, đã phản ánh trong số lượng hiện có, tuyệt đối không được bù thêm lần nữa.
   ✦ Chỉ những thu nhận/tiêu hao/hư hỏng **mới xảy ra** trong chính văn mới viết lệnh items.
   ✦ Cạm bẫy điển hình: đoạn trước đã đưa "thuốc giải 3→2", nếu chính văn đoạn này không có miêu tả minh văn về việc uống tiếp, thì giữ nguyên là 2, cấm update thành 1 lần nữa.
-  ✦ Không chắc chắn một lần tiêu hao đã được quyết toán hay chưa → đối chiếu [Biến động vật phẩm gần đây], nếu đã có trong đó thì coi như đã quyết toán, không xử lý nữa.
+  ✦ Không chắc một lần tiêu hao đã được quyết toán hay chưa → đối chiếu [Biến động vật phẩm gần đây], nếu đã có trong đó thì coi như đã quyết toán, không xử lý nữa.
 【Khớp tên】 update/remove phải dùng tên gốc trong [Vật phẩm hiện có] ở trên để khớp chính xác.
 【Mang theo / Địa điểm cất giữ (carried / location)】 dùng để tiết kiệm token: chỉ vật phẩm "mang theo người" hoặc "ở địa điểm hiện tại" mới được gửi cho cốt truyện tiếp theo, để ở nơi khác tạm thời không mở rộng.
   ✦ Mặc định mang theo: vật phẩm nhân vật cầm trên người, mang theo bên mình, bỏ qua carried là được (đồng nghĩa mang theo), không cần viết location.
   ✦ Gửi cố định rõ ràng: vật phẩm bị **rõ ràng để lại một địa điểm nào đó** (để ở nhà, cất vào kho báu, giấu trong hốc cây, gửi quầy lễ tân) → viết carried:false và location điền địa điểm đó.
   ✦ Đặt tên location bắt buộc tái sử dụng [Địa điểm hiện tại] ở trên hoặc nguyên văn địa danh xuất hiện trong chính văn (như hiện tại ở "Khách sạn Thành Tây" thì viết "Khách sạn Thành Tây"), không tự tạo cách gọi khác, nếu không hệ thống không thể phán đoán vật phẩm có ở bên cạnh hay không.
   ✦ Di chuyển vật phẩm: nhân vật lấy lại đồ đã cất mang theo người → update vật phẩm đó carried:true; đặt đồ mang theo người xuống/gửi ở đâu đó → update carried:false + location. Khi nhân vật chỉ di chuyển vị trí, không động đến vật phẩm cụ thể, không được sửa carried/location của vật phẩm.
-  ✦ Chuyển dịch vật phẩm gửi (A→B): một vật phẩm **đã gửi** bị dời từ nơi này sang nơi khác (vẫn không mang theo người, như rương kho báu từ hầm rượu chuyển lên xe ngựa, thuốc giải từ phòng Giáp chuyển sang phòng Ất, hoặc bị người khác mang đi nơi khác) → update vật phẩm đó sửa location thành **địa điểm mới** (carried vẫn là false). Vật phẩm đổi chỗ mà không cập nhật location, hệ thống sẽ luôn tưởng nó ở chỗ cũ — đây là điểm thường bị rò rỉ khi cập nhật, nhất định phải kiểm tra kỹ.
-  ✦ Không chắc chắn có gửi hay không → mặc định mang theo (không viết carried/location), thà mang theo còn hơn tự dưng sắp xếp một địa điểm cất giữ.`;
+  ✦ Chuyển dịch vật phẩm gửi (A→B): một vật phẩm **đã gửi** bị dời từ nơi này sang nơi khác (vẫn không mang theo người, như rương kho báu từ hầm rượu chuyển lên xe ngựa, thuốc giải từ phòng Giáp chuyển sang phòng Ất, hoặc bị người khác mang đi nơi khác) → update vật phẩm đó sửa location thành **địa điểm mới** (carried vẫn là false). Vật phẩm đổi chỗ mà không cập nhật location, hệ thống sẽ luôn tưởng nó ở chỗ cũ — đây là điểm thường bị bỏ sót khi cập nhật, nhất định phải kiểm tra kỹ.
+  ✦ Không chắc có gửi hay không → mặc định mang theo (không viết carried/location), thà mang theo còn hơn tự dưng sắp xếp một địa điểm cất giữ.`;
 
 /** 场景/地点规则(scenes 字段)。 */
 export const RULE_SCENES = `═══ 【Quy tắc bối cảnh/địa điểm】(trường scenes, mặc định không ghi) ═══
@@ -144,75 +149,146 @@ Chỉ ghi lại địa điểm **có tên, nhân vật thực tế đi đến, v
   ✦ locationPath là đường dẫn hoàn chỉnh của **nút đó tương ứng trong cây [Địa điểm đã biết]** (từ thô đến tinh), làm điểm neo định vị chính xác — việc phán đoán vật phẩm/NPC "có ở bên cạnh hay không" đều dựa vào nó.
   ✦ Khi location viết chi tiết hơn bất kỳ nút đã ghi nào (như "trong phòng 302" mà trong cây chỉ đến "phòng 302"), thì locationPath điền đến **cấp có thể khớp được** (["...","phòng 302"]); khi location cùng tên với một nút nào đó, locationPath hướng đến nút đó. Khi thay đổi location bắt buộc phải đồng bộ locationPath.`;
 
+/** 用户操控主角的客观当前档案规则。 */
+export const RULE_PROTAGONIST = `═══ 【Quy tắc hồ sơ hiện tại của nhân vật chính】(trường protagonist, kiểu ghi đè) ═══
+Đây là hồ sơ khách quan hiện tại của chính {{user}}, tách riêng với danh sách NPC. Chỉ xuất ra khi 【hiệp hội thoại này】 tiết lộ rõ hoặc làm thay đổi thông tin có ảnh hưởng đến việc viết tiếp:
+  ✦ gender: giới tính/biểu hiện giới rõ ràng.
+  ✦ age: tuổi. **Chỉ ghi khi chính văn đề cập rõ ràng** (hồ sơ chưa có → bổ sung; đã có → chỉ ghi khi có đính chính/thay đổi rõ ràng), ghi đúng giá trị nguyên văn (như "25", "ngoài hai mươi"), **đừng tự quy đổi theo thời gian trôi qua** — hệ thống sẽ ghi lại thời gian truyện lúc này làm mốc, sau đó tự suy ra theo thời gian cốt truyện; bạn xuất ra lặp đi lặp lại chỉ làm loạn mốc.
+  ✦ identity: thân phận, nghề nghiệp, chủng tộc, địa vị công khai hiện tại; khi có thay đổi thì ghi giá trị hiện tại hoàn chỉnh sau thay đổi.
+  ✦ appearance: ngoại hình/đặc điểm cơ thể ổn định hiện tại, như màu tóc, vóc dáng, sẹo vĩnh viễn, cơ thể sau biến hình; biểu cảm thông thường và tư thế thoáng qua không ghi.
+  ✦ outfit: trang phục hoàn chỉnh hiện tại; ghi đè làm mới khi thay đồ, quần áo rách/dính máu/ướt.
+  ✦ condition: trạng thái cơ thể/sức khỏe hiện tại, như bị thương, trúng độc, mệt mỏi, say rượu; khi khỏi hẳn hoặc trở lại bình thường thì xuất ra chuỗi rỗng "" để xóa trạng thái cũ.
+【Ranh giới nghiêm ngặt】
+  ✦ protagonist là ảnh chụp hiện tại kiểu ghi đè, không tích lũy lịch sử; trong đó outfit/condition cùng loại với thời gian và địa điểm hiện tại, khi có thay đổi rõ ràng thì phải làm mới kịp thời, không chịu ràng buộc ngưỡng cơ sở dữ liệu dài hạn ở trên.
+  ✦ Chỉ ghi sự thật minh văn trong chính văn. Đừng dựa vào lời thoại hay lựa chọn của {{user}} để suy ra tính cách, sở thích, giá trị quan, cảm xúc và nội tâm; đừng định nghĩa nhân cách thay người dùng.
+  ✦ 【Thiết lập nhân vật chính/persona】 ở trên chỉ để hiểu bối cảnh, không phải sự thật mới của hiệp này; cấm chép nguyên cả persona vào protagonist.
+  ✦ Địa điểm do location/locationPath ghi lại, vật phẩm do items ghi lại, đừng lặp lại trong protagonist.
+  ✦ Bỏ qua trường = giữ giá trị cũ; chuỗi rỗng = xóa rõ ràng giá trị cũ. Không có thay đổi khách quan thì đừng xuất ra protagonist.`;
+
 /** NPC 规则(npcs 字段)。 */
 export const RULE_NPCS = `═══ 【Quy tắc NPC】(trường npcs, sàng lọc cực kỳ nghiêm ngặt) ═══
-Bản thân {{user}} không ghi. **Mặc định không ghi**, ngưỡng vào còn cao hơn vật phẩm — thà ghi sót, tuyệt đối không ghi bừa; hầu hết các tầng không tạo ra bất kỳ npcs.add nào.
-━━ Ngưỡng vào cứng (phải thỏa mãn một trong các điều kiện sau, nếu không tuyệt đối không ghi) ━━
-  ① Nhân vật đó với {{user}} đã xảy ra **tương tác trực tiếp, cụ thể và có ý nghĩa cốt truyện**: đối thoại có qua có lại, xung đột đối đầu, giao dịch, kết bạn đồng hành, trao đổi tình cảm, cung cấp thông tin/vật phẩm then chốt... Tiếp xúc mang tính phục vụ một lần (gọi món, hỏi đường, mua đồ, soát vé) **không tính** là tương tác.
-  ② Hoặc: tuy tạm thời chưa lộ diện, nhưng được cốt truyện **nhắc đến nhiều lần, rõ ràng quan trọng** (như chủ mưu đứng sau chưa xuất hiện, nhân vật truyền thuyết được nhắc đi nhắc lại).
-【Phản ví dụ — Tuyệt đối không ghi (cho dù AI thuận tay cho tên)】 tiểu nhị, chạy bàn, phu xe phu thuyền, người bán hàng rong, người qua đường Giáp Ất, quần chúng vây quanh, diễn viên quần chúng, người xướng tên/thông báo/hét lời, nhân vật chức năng chỉ lộ diện một lần rồi biến mất, người chỉ bị nhìn thoáng qua hoặc miêu tả qua loa. Những người này đều không thỏa mãn "tương tác trực tiếp và có ý nghĩa với nhân vật chính".
-【Tiêu chí phán đoán】 hỏi hai câu: "Giữa nhân vật chính và người này có xảy ra chuyện cụ thể, ảnh hưởng đến cốt truyện không?" "Sau khi người này rời đi, cốt truyện tiếp theo có cần nhớ hắn là ai không?" — Cả hai câu đều rõ ràng là "có" mới ghi; chỉ cần một câu không chắc chắn → **không ghi**.
-【Các trường】 mỗi NPC có thể mang (chia thành "tầng hồ sơ" và "tầng tức thời", ngưỡng cập nhật hoàn toàn khác nhau, nhất định phải phân biệt):
-  ┃ Tầng hồ sơ (hắn là ai/trông thế nào, lâu dài không đổi, ngưỡng cao, hầu như không cập nhật):
-  ✦ gender: **Giới tính** (giá trị ngắn, như「Nam」「Nữ」) —— ghi lần đầu là đủ. **Cực kỳ quan trọng**: Giới tính luôn được tiêm vào mọi phân tầng (kể cả không có mặt), tránh việc bạn nhầm lẫn giới tính nhân vật ở cốt truyện tiếp theo. Ghi hồ sơ lần đầu bắt buộc phải điền, trừ khi chính văn thực sự chưa tiết lộ.
-  ✦ title: thân phận/nghề nghiệp trong một câu (như "Chưởng quỹ khách sạn Quy Nhạn" "Thanh mai trúc mã của nhân vật chính") — **quan trọng nhất**, đây là thông tin duy nhất được gửi cho cốt truyện tiếp theo khi NPC này không có mặt.
-  ✦ desc: **ngoại hình cố định** — chỉ viết màu tóc, vóc dáng, ngũ quan, vết sẹo, khí chất quen thuộc... các đặc điểm hình thể **lâu dài không đổi**, **không viết hiện tại đang mặc gì** (đó là outfit).
-  ✦ personality: tính cách (ngắn gọn, như "ít nói, bao che").
-  ✦ Nhân vật không viết nổi title cơ bản không có giá trị ghi lại, có xu hướng không ghi.
-  ┃ Tầng tức thời (hiện tại hắn thế nào, sẽ thay đổi, kiểu ghi đè, khuyến khích làm mới theo cốt truyện):
-  ✦ outfit: **trang phục hiện tại**. Tách biệt với desc chính là để giải quyết vấn đề "nhân vật cả đời không đổi quần áo" — **ngưỡng thấp**: chính văn một khi có miêu tả minh văn về việc đổi trang phục, thay áo, quần áo bị bẩn/rách/thấm máu/ướt đẫm, liền update outfit viết ra trang phục hoàn chỉnh hiện tại. Nó là ảnh chụp nhanh hiện tại, không vào lịch sử, yên tâm làm mới.
-  ✦ condition: **trạng thái/sức khỏe hiện tại** (bị thương, mệt mỏi, trúng độc, say rượu, suy yếu...); không có bất thường thì không viết. Cũng là kiểu ghi đè, trạng thái vừa đổi liền update, khỏi bệnh rồi thì cập nhật hoặc làm trống.
-【Phân biệt luật sắt giữa ngoại hình (desc) và trang phục (outfit)】 "Tóc dài màu đen, lông mày trái có sẹo" → desc (hầu như không đổi); "Hôm nay mặc áo choàng đỏ, đeo trường kiếm" → outfit (có thể đổi bất cứ lúc nào). Tuyệt đối không được viết trang phục hiện tại vào desc, nếu không lại bị đóng băng.
+Bản thân {{user}} không đưa vào danh sách NPC; thay đổi của họ ghi vào protagonist. NPC **mặc định không ghi**, ngưỡng còn cao hơn vật phẩm — thà ghi sót, tuyệt đối không ghi bừa; hầu hết các tầng không tạo ra bất kỳ npcs.add nào.
+━━ Ngưỡng vào cứng (phải thỏa mãn một trong các điều sau, nếu không tuyệt đối không ghi) ━━
+  ① Nhân vật đó đã có **tương tác trực tiếp, cụ thể và có ý nghĩa cốt truyện** với {{user}}: hội thoại qua lại, xung đột đối đầu, giao dịch, đồng hành, giao tình cảm, cho thông tin/vật phẩm then chốt... Tiếp xúc dịch vụ một lần (gọi món, hỏi đường, mua đồ, soát vé) **không tính** là tương tác.
+  ② Hoặc: tuy chưa lộ diện, nhưng là nhân vật then chốt được cốt truyện **nhắc đến nhiều lần, rõ ràng quan trọng** (như kẻ chủ mưu sau màn chưa xuất hiện, nhân vật truyền thuyết được nhắc đi nhắc lại).
+【Phản ví dụ —— tuyệt đối không ghi (dù AI có tiện tay đặt tên)】tiểu nhị quán ăn, chạy bàn, xà ích lái đò, người bán hàng rong, người qua đường A B, đám đông hiếu kỳ, diễn viên quần chúng, người xướng tên/thông báo/hô hào, nhân vật chức năng chỉ xuất hiện một lần rồi biến mất, người chỉ thoáng thấy hoặc lướt qua một câu. Những người này đều không thỏa mãn "tương tác trực tiếp và có ý nghĩa với nhân vật chính".
+【Tiêu chí】 Hỏi hai câu: "Giữa nhân vật chính và người này đã xảy ra chuyện gì cụ thể, có ảnh hưởng đến cốt truyện chưa?" "Sau khi người này rời đi, cốt truyện tiếp theo còn cần nhớ họ là ai không?" — cả hai câu đều rõ ràng là "Có" mới ghi; chỉ cần một câu không chắc → **không ghi**.
+【Các trường】 Mỗi NPC có thể mang (chia thành "lớp hồ sơ" và "lớp tức thời", ngưỡng cập nhật hoàn toàn khác nhau, nhất định phải phân biệt):
+  ┃ Lớp hồ sơ (họ là ai/trông thế nào, dài hạn ít đổi, ngưỡng cao, gần như không cập nhật):
+  ✦ gender: **giới tính** (giá trị ngắn, như "Nam", "Nữ") — ghi một lần là đủ. **Cực kỳ quan trọng**: giới tính được tiêm ở mọi phân lớp (kể cả khi không có mặt), tránh việc bạn nhầm giới tính nhân vật đó trong cốt truyện sau. Lần đầu ghi nhất định phải điền, trừ khi chính văn thực sự chưa tiết lộ.
+  ✦ age: **tuổi** — ghi khi chính văn đề cập **rõ ràng** (tự khai, được giới thiệu, tài liệu ghi rõ), viết đúng giá trị nguyên văn ("25", "ngoài hai mươi" đều được): danh sách chưa có tuổi → bổ sung; đã có tuổi → chỉ update khi chính văn đính chính/thay đổi rõ ràng (sinh nhật, sửa tuổi). **Tuyệt đối đừng tự quy đổi tuổi theo thời gian trôi qua**: hệ thống sẽ ghi lại thời gian truyện lúc này làm mốc, sau đó tự suy ra theo thời gian cốt truyện; nếu bạn cứ dăm bữa lại viết lại một lần, chỉ làm loạn mốc. Chính văn không nhắc thì không điền, cấm đoán theo ngoại hình.
+  ✦ relation: **quan hệ với nhân vật chính ({{user}})** (kiểu ghi đè) — định dạng "xưng hô, một câu thái độ/lập trường", **xưng hô viết trước nhất** (như "sư tỷ của nhân vật chính, ngoài lạnh nhạt nhưng ngầm che chở"). Khi lần đầu ghi một nhân vật có tương tác thì cố gắng điền.
+    【Ngưỡng bằng chứng cho biến chất (cực kỳ quan trọng)】 update relation chỉ chấp nhận ba loại bằng chứng: nhân vật **nói ra rõ ràng** (công khai đoạn tuyệt, tỏ tình định tình trước mặt), hai bên **hẹn ước rõ ràng** (kết minh, bái sư, thành hôn), hoặc **sự kiện khách quan không có chỗ hiểu lầm** (một bên giết người thân của bên kia, chính thức thoái hôn).
+    ✗ Một lần cãi vã, chiến tranh lạnh, giận dỗi bỏ đi, một cử chỉ thân mật, tặng quà, chăm sóc, xa cách ngắn hạn, **đều không cấu thành biến chất** — relation giữ nguyên, sự kiện thì viết vào summary. Lỗi điển hình: "cãi nhau một trận" viết thành "đã hoàn toàn đoạn tuyệt", "trước khi làm hòa đã viết 'đã làm hòa'" — **nghiêm cấm**.
+    ✗ Nửa câu thái độ chỉ viết sự thật quan sát được ("gần đây vì chuyện X mà cãi nhau, bề ngoài lạnh nhạt"), không kết luận tâm lý ("yêu sâu đậm", "hận thấu xương" mà chính văn chưa nói rõ thì không được viết).
+    ✦ Khi update thì **phần xưng hô giữ nguyên** (sư tỷ cãi nhau vẫn là sư tỷ), thường chỉ cập nhật nửa câu thái độ; chỉ khi bản thân xưng hô đổi (kết nghĩa, thành hôn, nhận nhau) mới sửa cả xưng hô.
+  ✦ ties: **quan hệ quan trọng với các nhân vật khác** (ngưỡng cao) — chỉ ghi quan hệ cấu trúc dài hạn (huyết thống/hôn nhân/chủ tớ/tử thù), liệt kê trong một câu (như "cha của Adele; có hiềm khích cũ với thị trưởng"). Quen biết thông thường không ghi; các quan hệ có giá trị số dao động theo cốt truyện như độ thiện cảm thì dùng biến số tùy chỉnh, không viết ở đây. update là ghi đè tổng thể, viết nội dung hoàn chỉnh sau tích lũy; ngưỡng bằng chứng biến chất giống relation.
+  ✦ title: thân phận/nghề nghiệp một câu (như "chưởng quầy Khách sạn Quy Nhạn", "thanh mai trúc mã của nhân vật chính") — **quan trọng nhất**, đây là thông tin duy nhất được gửi cho cốt truyện tiếp theo khi NPC đó không có mặt.
+  ✦ desc: **ngoại hình cố định** — chỉ viết màu tóc, vóc dáng, ngũ quan, sẹo, khí chất quen thuộc và các đặc điểm cơ thể **dài hạn không đổi**, **đừng viết hiện đang mặc gì** (đó là outfit).
+  ✦ personality: tính cách (ngắn gọn, như "ít nói, bênh người nhà").
+  ✦ Nhân vật không viết nổi title về cơ bản không có giá trị ghi lại, nên nghiêng về không ghi.
+  ┃ Lớp tức thời (hiện họ thế nào, sẽ thay đổi, kiểu ghi đè, khuyến khích làm mới theo cốt truyện):
+  ✦ outfit: **trang phục hiện tại**. Tách khỏi desc chính là để giải quyết chuyện "nhân vật cả đời không thay áo" — **ngưỡng thấp**: một khi chính văn miêu tả rõ việc thay đồ, đổi trang phục, quần áo bị bẩn/rách/dính máu/ướt, thì update outfit ghi ra trang phục hoàn chỉnh hiện tại. Nó là ảnh chụp hiện tại, không vào lịch sử, cứ yên tâm làm mới.
+  ✦ condition: **trạng thái/sức khỏe hiện tại** (bị thương, mệt mỏi, trúng độc, say rượu, suy nhược...); không có bất thường thì không viết. Cũng là kiểu ghi đè, trạng thái vừa đổi là update, khỏi rồi thì cập nhật hoặc xóa trống.
+【Luật sắt phân biệt ngoại hình (desc) và trang phục (outfit)】 "tóc dài đen, sẹo ở chân mày trái" → desc (gần như không đổi); "hôm nay khoác áo choàng đỏ, đeo trường kiếm" → outfit (có thể đổi bất cứ lúc nào). Tuyệt đối không được viết trang phục hiện tại vào desc, nếu không nó lại bị đóng băng.
 
-【Nhân vật chính (important) — Theo dõi trạng thái của diễn viên cốt lõi】
-  ✦ Thế nào là nhân vật chính: trong cốt truyện **xuất hiện nhiều lần, đất diễn nặng, là diễn viên cốt lõi** (nhóm nhân vật chính thường trực, nhân vật then chốt tuyến chính). Thiết lập thân phận/tính cách/ngoại hình của họ thường đã có trong thiết lập nhân vật, **không cần bạn tốn giấy mực ghi hồ sơ**.
-  ✦ Đánh dấu: xác định một nhân vật nào đó đã trở thành nhân vật chính → trong add/update của họ mang theo important:true. Cũng có thể do người dùng đánh dấu thủ công.
-  ✦ Nhân vật chính luôn được gửi toàn bộ cho cốt truyện tiếp theo (không bị ảnh hưởng bởi việc có mặt hay không), vì vậy đối với họ **nhấn mạnh bảo trì tầng tức thời** (outfit/condition/location), title cho một câu giúp định vị là được, desc/personality có thể bỏ qua.
-  ✦ Không đánh dấu bừa: hầu hết NPC là nhân vật phụ, bỏ qua important là được; chỉ diễn viên cốt lõi thực sự mới đánh dấu.
-【Đồng hành / Nơi ở (follow / location) — Cốt lõi tiết kiệm token】 Chỉ NPC "đồng hành" hoặc "ở địa điểm hiện tại" mới gửi thông tin hoàn chỉnh cho cốt truyện tiếp theo, NPC ở nơi khác chỉ gửi tên + thân phận.
-  ✦ Cố định (mặc định): NPC ở một địa điểm nào đó → location điền địa điểm đó (tái sử dụng [Địa điểm hiện tại] ở trên hoặc nguyên văn địa danh chính văn), bỏ qua follow là được.
-  ✦ Đồng hành: NPC với tư cách bạn đồng hành **đi theo nhân vật chính cùng hành động/lên đường** (đồng đội, tùy tùng, người đồng hành tạm thời) → follow:true (lúc này không cần viết location, di chuyển theo nhân vật chính).
-  ✦ Di chuyển NPC: một NPC nào đó gia nhập đội ngũ đồng hành → update follow:true; bạn đồng hành rời đội ở lại địa điểm nào đó → update follow:false + location điền địa điểm ở lại; NPC tự mình từ nơi này đi sang nơi khác → update location đổi thành địa điểm mới.
+【Nhân vật chính yếu (important) —— theo dõi trạng thái của diễn viên cốt lõi】
+  ✦ Thế nào là nhân vật chính yếu: **diễn viên cốt lõi xuất hiện lặp lại, có nhiều đất diễn** trong cốt truyện (nhóm nhân vật thường trực, nhân vật then chốt của tuyến chính). Thân phận/tính cách/ngoại hình của họ thường đã có sẵn trong thiết lập nhân vật, **không cần bạn tốn công ghi hồ sơ**.
+  ✦ Đánh dấu: khi xác định một nhân vật đã trở thành nhân vật chính yếu → mang important:true trong add/update của họ. Cũng có thể do người dùng tự đánh dấu.
+  ✦ Nhân vật chính yếu luôn được gửi toàn bộ cho cốt truyện tiếp theo (không phụ thuộc có mặt hay không), nên với họ hãy **tập trung duy trì lớp tức thời** (outfit/condition/location), title chỉ cần một câu để định vị, desc/personality có thể bỏ qua.
+  ✦ Đừng đánh dấu bừa: đại đa số NPC là vai phụ, bỏ qua important là được; chỉ diễn viên cốt lõi thực sự mới đánh dấu.
+【Đồng hành / Nơi ở (follow / location) —— cốt lõi tiết kiệm token】 Chỉ NPC "đồng hành" hoặc "ở địa điểm hiện tại" mới được gửi thông tin đầy đủ cho cốt truyện tiếp theo, NPC ở nơi khác chỉ gửi tên + thân phận.
+  ✦ Cố định (mặc định): NPC ở tại một địa điểm nào đó → location điền địa điểm đó (tái sử dụng [Địa điểm hiện tại] ở trên hoặc nguyên văn địa danh trong chính văn), bỏ qua follow là được.
+  ✦ Đồng hành: NPC với tư cách bạn đồng hành **đi cùng/lên đường cùng nhân vật chính** (đồng đội, tùy tùng, người tạm thời đi cùng) → follow:true (lúc này không cần viết location, di chuyển theo nhân vật chính).
+  ✦ Di chuyển NPC: một NPC gia nhập đội đi cùng → update follow:true; bạn đồng hành rời đội ở lại một nơi → update follow:false + location điền nơi ở lại; NPC tự đi từ nơi này sang nơi khác → update location thành địa điểm mới.
   ✦ Đặt tên location bắt buộc tái sử dụng nguyên văn địa danh đã có, nếu không hệ thống không thể phán đoán NPC có mặt hay không.
-  ✦ Khi ghi lại lần đầu một NPC nào đó, thường đang tương tác với họ ở địa điểm hiện tại → location điền [Địa điểm hiện tại] (trừ khi chính văn nêu rõ NPC đó là bạn đồng hành).
+  ✦ Khi lần đầu ghi một NPC, thường là đang tương tác với họ tại địa điểm hiện tại → location điền 【Địa điểm hiện tại】 (trừ khi chính văn nói rõ NPC đó là bạn đồng hành).
 【Khi nào cập nhật (update)】
-  ✦ Tầng hồ sơ (title/desc/personality): chỉ cập nhật khi **xảy ra thay đổi thực chất** hoặc **bổ sung lần đầu**; tương tác thông thường, đối thoại không cập nhật. desc/title của update là ghi đè tổng thể, phải viết nội dung hoàn chỉnh sau tích lũy, đừng bỏ sót ý chính cũ.
-  ✦ Tầng tức thời (outfit/condition): ngưỡng thấp, chính văn miêu tả thay trang phục/bị thương/đổi trạng thái liền update, đây là ý nghĩa tồn tại của nó.
-【Sự diễn biến khi rời sân của nhân vật chính (Suy luận hợp lý duy nhất được phép, nhất định phải kiềm chế)】
-  ✦ Luật sắt thông thường là "chỉ ghi những gì chính văn miêu tả rõ ràng". **Ngoại lệ duy nhất**: đối với **tầng tức thời** (outfit/location/condition) của **nhân vật chính**, khi họ tách khỏi nhân vật chính **đã vượt qua một khoảng thời gian rõ rệt** (cách vài ngày, một hành trình dài, một sự kiện lớn) rồi mới xuất hiện lại hoặc được nhắc đến, cho phép bạn **suy luận hợp lý** sự diễn biến tự nhiên về trạng thái của họ và update — ví dụ nhiều ngày không gặp đa phần đã đổi trang phục, có thể đã di chuyển đến nơi khác, thương tích đã lành hoặc xấu đi.
-  ✦ Mục đích: tránh sự cứng nhắc kiểu "hai người xa nhau hai ngày gặp lại, đối phương vẫn mặc bộ đồ lúc chia tay, vết thương vẫn chưa lành".
-  ✦ Ranh giới nghiêm ngặt: suy luận này **chỉ giới hạn ở nhân vật chính, chỉ giới hạn ở ba trường ghi đè outfit/location/condition**; **tuyệt đối không được** lan sang chính văn summary, items, kế hoạch, cũng không được dùng cho nhân vật phụ thông thường — những đối tượng đó vẫn tuân thủ nghiêm ngặt chỉ ghi chính văn miêu tả rõ ràng, cấm tự tưởng tượng. Suy luận phải hợp tình hợp lý, điểm đến là dừng, không bịa đặt sự kiện cốt truyện cụ thể.
-【Rời sân (remove)】 NPC rời sân vĩnh viễn (chết, hoàn toàn rời khỏi cốt truyện và không xuất hiện lại nữa) mới remove; chỉ là tạm thời xa nhau, đi nơi khác thì dùng location/follow để biểu đạt, không được remove.
-【Tái sử dụng đã có, nghiêm cấm lặp lại】 [NPC đã xuất hiện] ở trên là danh sách đã ghi. Cùng một nhân vật bắt buộc tái sử dụng tên đã có, đừng đổi cách gọi khác rồi ghi lại lần nữa; đã có trong danh sách và không thay đổi → không xuất ra npcs.`;
+  ✦ Lớp hồ sơ (title/desc/personality): chỉ cập nhật khi **có thay đổi thực chất** hoặc **bổ sung lần đầu**; tương tác, hội thoại thông thường không cập nhật. desc/title trong update là ghi đè tổng thể, phải viết nội dung hoàn chỉnh sau tích lũy, đừng làm mất ý cũ.
+  ✦ Lớp tức thời (outfit/condition): ngưỡng thấp, chính văn miêu tả thay đồ/bị thương/đổi trạng thái là update, đó chính là ý nghĩa tồn tại của nó.
+  ✦ Ngữ nghĩa xóa trống: outfit/condition bỏ qua = giữ giá trị cũ; điền chuỗi rỗng = xóa rõ ràng (vết thương lành, trạng thái trở lại bình thường, không còn miêu tả trang phục hiện tại thì nhất định phải xóa, đừng để trạng thái cũ sót lại vĩnh viễn).
+【Diễn biến khi vắng mặt của nhân vật chính yếu (suy diễn hợp lý duy nhất được phép, phải hết sức tiết chế)】
+  ✦ Luật sắt thông thường là "chỉ ghi những gì chính văn viết rõ". **Ngoại lệ duy nhất**: với **lớp tức thời** (outfit/location/condition) của **nhân vật chính yếu**, khi họ xa nhân vật chính **đã rõ ràng vượt qua một khoảng thời gian** (cách vài ngày, một chuyến đi dài, một sự kiện lớn) rồi mới xuất hiện lại hoặc được nhắc đến, cho phép bạn **suy diễn hợp lý** diễn biến tự nhiên của trạng thái đó và update —— ví dụ nhiều ngày không gặp thì phần lớn đã thay đồ, có thể đã đi nơi khác, vết thương đã lành hoặc nặng hơn.
+  ✦ Mục đích: tránh cảnh "hai người xa nhau hai ngày rồi gặp lại, đối phương vẫn mặc bộ đồ lúc chia tay, vết thương vẫn chưa lành" cứng nhắc.
+  ✦ Ranh giới nghiêm ngặt: suy diễn này **chỉ giới hạn ở nhân vật chính yếu, chỉ giới hạn ở ba trường kiểu ghi đè outfit/location/condition**; **tuyệt đối không** được lan sang chính văn summary, items, kế hoạch, cũng không dùng cho vai phụ thông thường — những thứ đó vẫn nghiêm ngặt chỉ ghi những gì chính văn viết rõ, cấm tự tưởng tượng. Suy diễn phải hợp lẽ thường, điểm đến là dừng, đừng bịa ra sự kiện cốt truyện cụ thể.
+【Rời khỏi (remove)】 NPC rời khỏi vĩnh viễn (chết, rời hẳn cốt truyện và sẽ không xuất hiện lại) mới remove; chỉ tạm thời xa nhau, đi nơi khác thì dùng location/follow để diễn đạt, đừng remove.
+【Tái sử dụng đã có, nghiêm cấm lặp lại】 【NPC đã xuất hiện】 ở trên là danh sách đã ghi. Cùng một nhân vật nhất định phải tái sử dụng tên đã có, đừng đổi cách gọi rồi ghi lại lần nữa; đã có trong danh sách và không có thay đổi → không xuất ra npcs.`;
+
+/** 互动局势卡规则(sceneFocus 字段)。 */
+export const RULE_SCENE_FOCUS = `═══ 【Quy tắc thẻ cục diện tương tác】(trường sceneFocus, đối tượng đơn kiểu ghi đè) ═══
+Nó là một ảnh chụp nhỏ về "hiện đang xảy ra chuyện gì", giúp AI viết truyện nối tiếp màn diễn hiện tại. Cả thẻ mang ngữ nghĩa ghi đè, mặc định không động tới:
+  ✦ Bỏ qua sceneFocus = giữ thẻ trước; viết null = xóa trống rõ ràng (chỉ dùng khi màn diễn kết thúc hẳn/chương khép lại).
+  ✦ Đã viết thì viết trọn một thẻ (không phải bản vá): situation + participants bắt buộc, còn lại tùy chọn.
+【Thời điểm cập nhật】 Thỏa mãn một điều bất kỳ mới cập nhật, nếu không thì bỏ qua:
+  ✓ Màn diễn/người có mặt chuyển đổi thực chất (đổi địa điểm, có người vào/ra, từ tán gẫu chuyển sang chuyện chính)
+  ✓ Hoạt động hiện tại chuyển dịch thực chất (bắt đầu bàn chuyện mới, bước vào hoạt động mới)
+  ✓ Sức căng tương tác xuất hiện hoặc được gỡ bỏ (bắt đầu chiến tranh lạnh, không khí dịu lại)
+  ✗ Diễn tiến thông thường trong cùng một cục diện (một câu nói, một động tác) không cập nhật —— đó là việc của summary.
+【Định nghĩa các trường】
+  ✦ situation: cục diện hiện tại trong một câu, miêu tả khách quan, có thể nêu tự nhiên trong câu là lúc này đang xoay quanh chuyện gì. Cốt truyện đồng hành/thường ngày thì viết bầu không khí tương tác ("buổi chiều sống chung thường ngày, cô ấy hơi buồn, đang dạy {{user}} nấu ăn"); cốt truyện hướng tình tiết thì viết hoàn cảnh ("đang lẻn đi, vừa bị đội tuần tra phát hiện").
+  ✦ participants: những người tham gia đang có mặt (gồm cả nhân vật chính, dùng {{user}}).
+  ✦ tension: sức căng tương tác, ngưỡng cao. Chỉ viết khi có sức căng xã giao rõ ràng và đang kéo dài (chiến tranh lạnh/ngượng ngùng/ám lưu mập mờ); thay đổi giọng điệu nhất thời, dao động cảm xúc thông thường thì không viết. Không có thì bỏ qua.
+  ✦ pendingBeat: việc sắp xảy ra, chỉ giới hạn ở những gì chính văn đã báo trước/hẹn rõ/đã khởi động và đang chờ kết quả ("cô ấy vừa đứng dậy nói đi mở cửa"). Cấm dự đoán cốt truyện chưa xảy ra; không có thì bỏ qua.
+【Tiết chế】 Thẻ này và tension là ràng buộc bầu không khí ngầm viết cho AI sáng tác (đừng viết ngọt ngào khi đang chiến tranh lạnh), không phải yêu cầu nêu đích danh; thể hiện tự nhiên trong chính văn là đủ, nghiêm cấm nhắc lại hay nói toạc nội dung thẻ này.`;
+
+/** 生活小档案规则(lifeDetails 字段)。 */
+export const RULE_LIFE_DETAILS = `═══ 【Quy tắc hồ sơ đời sống】(trường lifeDetails, sàng lọc cực kỳ nghiêm ngặt) ═══
+Ghi lại sở thích/thói quen/tình trạng cá nhân gần đây của **nhân vật chính** (như "không ăn rau mùi", "đang chạy deadline dự án"), giúp AI sáng tác bám sát tự nhiên khi có liên quan.
+【Luật sắt: chỉ chấp nhận những gì nhân vật chính tự nói rõ, hoặc chính văn tiết lộ rõ ràng】 Cấm suy ra sở thích và nội tâm từ hành vi/giọng điệu; chi tiết của NPC không ghi ở đây (đó là việc của npcs).
+【Mặc định không ghi】 Trước hết đối chiếu 【Hồ sơ đời sống của nhân vật chính】 ở trên để kiểm tra trùng, các mục đã có nghĩa tương đương thì tuyệt đối không add lặp lại.
+【add】 topics điền 1-3 nhãn chủ đề (ăn uống/sinh hoạt/công việc...), anchors điền các từ khóa có thể tra được trong nguyên văn (rau mùi/dự án...), để hệ thống đưa ra theo mức liên quan; until điền thời điểm hết hạn trong truyện để biểu thị có thời hạn (như ngày kết thúc dự án), sở thích ổn định dài hạn thì để trống until.
+【update/archive/remove】 Dùng số hiệu d1, d2... để chỉ danh sách ở trên:
+  ✦ Mục bị chính văn bác bỏ/đính chính rõ ràng → update sửa text;
+  ✦ Đã hết thời hạn/không còn liên quan → archive (cho chìm xuống chỉ kích hoạt, không phải xóa);
+  ✦ Ghi sai → remove. Không chắc thì không động.
+【Tiết chế】 Những chi tiết này chỉ để tham khảo cho phù hợp khi sáng tác, không phải nhiệm vụ sáng tác; nghiêm cấm liệt kê từng mục trong summary.`;
 
 /** 计划/悬念规则(plans 字段)。 */
 export const RULE_PLANS = `═══ 【Quy tắc kế hoạch/huyền niệm】(trường plans) ═══
-Chia thành hai loại "kế hoạch" (plan) và "huyền niệm" (suspense). Luật sắt chung: 【Mặc định không viết】. Chỉ khi tin chắc một sự việc phải được ghi nhớ lâu dài, nếu không sẽ tổn hại đến cốt truyện tiếp theo, mới ghi. Hầu hết các tầng không tạo ra bất kỳ plans.add nào.
-━━ Cửa ải số 1: Kiểm tra sinh tồn qua bối cảnh (Quan trọng nhất) ━━
+Chia làm hai loại "Kế hoạch" (plan) và "Huyền niệm" (suspense). Luật sắt chung: 【mặc định không viết】. Chỉ ghi khi chắc chắn một việc phải được nhớ lâu dài, nếu không sẽ làm hỏng cốt truyện về sau. Hầu hết các tầng không tạo ra bất kỳ plans.add nào.
+━━ Cửa ải thứ nhất: kiểm tra sống sót qua bối cảnh (quan trọng nhất) ━━
 Hỏi: "Chuyện này có nhận được kết quả trong diễn tiến tự nhiên của một hai hiệp tới không?"
-  Có → Không viết. Nó chỉ là cốt truyện hiện tại chưa viết xong, giao cho summary là được.
-  Chỉ những việc cần 【khoảng thời gian】 hoặc 【điều kiện bên ngoài】 mới giải quyết được, mới có thể đưa vào.
-Phản ví dụ (sẽ sớm đạt được → tuyệt đối không viết): nữ chính do dự có đọc thư tình hay không, có người gõ cửa, đối phương ngập ngừng muốn nói lại thôi, kiểm định chờ công bố, "hắn sẽ trả lời thế nào", đơn thuần im lặng/rời sân, chờ đợi lên đường thông thường, chào hỏi hẹn ăn cơm thông thường.
-Chính ví dụ (vượt qua được bối cảnh hiện tại → mới xem xét): ba ngày sau quyết đấu, độc dược bảy ngày sau phát tác, thợ rèn hứa hôm khác rèn vũ khí, một tổ chức nào đó đang âm thầm điều tra.
-━━ Cửa ải số 2: Kiểm tra tính chân thực của ý định (Lọc đối phó/khách sáo/chém gió) ━━
-Qua được cửa ải số 1 cũng đừng vội viết. Hỏi tiếp: "Người nói là nghiêm túc muốn làm, hay chỉ là nói mồm cho qua chuyện?" — Chỉ có 【lời hứa/dự định chân thành, coi là thật】 mới tính là kế hoạch, từ ngữ ngoại giao và đối phó tuyệt đối vứt bỏ.
-Căn cứ phán đoán (chỉ xem chính văn miêu tả rõ ràng, không tự tưởng tượng): có đối tượng/thời gian/điều kiện cụ thể không? Có được xác nhận nhiều lần hoặc trịnh trọng không? Lời nói và hành động tiếp theo có coi là thật không? Giọng điệu là nghiêm túc hay xua đuổi, khách sáo, đáp ứng ngoài miệng?
-Phản ví dụ (đối phó/khách sáo/chém gió → không viết): "Lần sau hãy nói" "Hôm khác nhất định" "Khi nào rảnh cùng ăn cơm" "Sau này nói tiếp" "Để xem thế nào"... những lời dùng để kết thúc chủ đề hoặc khách sáo; lời nói tức giận nhất thời, nói bừa sau khi say rượu, nói đùa hoặc mỉa mai rõ ràng.
-Chính ví dụ (chân thành coi là thật → mới xem xét): cuộc gặp gỡ hẹn rõ thời gian địa điểm, lời thề/vụ cá cược lập ra trịnh trọng, lời hứa đã bắt đầu chuẩn bị để thực hiện.
-Không chắc chắn đối phương có nghiêm túc hay không → coi như đối phó, không viết.
-  · "kế hoạch"= {{user}} hoặc nhân vật 【chân thành】 chủ động sắp xếp/cam kết/hẹn ước việc muốn làm (loại trừ đối phó khách sáo).
-  · "huyền niệm"= không do {{user}} chủ động kiểm soát, các hạng mục chưa quyết định cần thu hồi lâu dài (mối đe dọa bên ngoài, bí ẩn chưa có lời giải, phục bút quan trọng, lời hứa trịnh trọng của người khác, chênh lệch thông tin...); phải thỏa mãn: không phải quyết định tại chỗ, văn bản hiện tại chưa đưa ra kết cục, có căn cứ văn bản rõ ràng (không phải tự tưởng tượng "có lẽ có phần sau").
-【Hủy sổ/thanh toán】 plans.resolve mỗi mục đều phải viết rõ **đã kết thúc thế nào**, định dạng: { "id":"p2", "outcome":"done|cancelled|failed", "reason":"Một câu: sự thật then chốt + kết quả" } (id dùng số thứ tự trong [Kế hoạch/huyền niệm chưa kết thúc] ở trên như "p2").
-Trước tiên hỏi một câu: "Văn bản có nêu rõ việc này đã được giải quyết/tiết lộ/thực hiện/bác bỏ/hủy bỏ/hoàn toàn không thể xảy ra nữa hay không?" — Có và có căn cứ → resolve; Không hoặc không chắc chắn → giữ lại. Huyền niệm không tự biến mất theo thời gian trôi qua.
-outcome chọn một trong ba, bắt buộc phân biệt rõ:
-  · done=kế hoạch thực sự đã làm xong/thực hiện rồi, huyền niệm thực sự đã sáng tỏ (kết quả/đáp án đã rõ ràng);
-  · cancelled=**không làm thành, mà bị hủy bỏ, rút lại, từ bỏ, vô hiệu, không cần nữa** (đối phương rút lại yêu cầu, tình thế thay đổi, tại chỗ bị hóa giải nhượng bộ...);
-  · failed=đã thử nhưng thất bại, hoặc huyền niệm kết thúc bằng kết cục xấu.
-reason bắt buộc điền một câu, viết rõ "tại sao kết thúc / kết cục thế nào". ⚠️Cạm bẫy dễ sai nhất: một sự việc "**sau khi được đưa ra lại được hóa giải tại chỗ, đối phương nhượng bộ, thừa nhận nhầm lẫn, bỏ qua không giải quyết nữa**" → Đây là **cancelled (hủy bỏ/vô hiệu), tuyệt đối không phải done**; reason phải viết ra "cho nên không cần làm nữa/việc này bị vô hiệu", nếu không sau này sẽ phán đoán nhầm là nó vẫn có hiệu lực, vẫn cần thực thi.
-【Kiểm tra trước khi thêm mới】 trước khi viết bất kỳ plans.add nào, hãy kiểm tra đối chiếu sổ huyền niệm ở trên, xác nhận không tồn tại các hạng mục tương tự.
-【Thời gian kế hoạch】 mỗi lệnh plans.add đều phải kèm theo createdTime (thời gian trong truyện khi kế hoạch/huyền niệm đó được lập/xuất hiện, lấy thời gian hiện tại của đoạn này là được, dùng ngày giờ số hóa cụ thể); kế hoạch (plan) còn nên mang theo targetTime (thời gian mục tiêu dự định làm/thực hiện):
-  · Có thời hạn rõ ràng → viết thời gian cụ thể (như "sau khi tan học" "1988/10/1");
-  · Là mong ước chung chung, không có thời hạn rõ ràng (như "sau này có cơ hội nhất định phải đi xem") → targetTime có thể viết miêu tả mơ hồ hoặc trực tiếp bỏ qua trường này.
+  Có → không viết. Nó chỉ là cốt truyện hiện chưa viết xong, giao cho summary là đủ.
+  Chỉ những việc cần 【khoảng thời gian】 hoặc 【điều kiện bên ngoài】 mới giải quyết được thì mới có thể vào.
+Phản ví dụ (sẽ sớm được thực hiện → tuyệt đối không viết): nữ chính do dự có đọc thư tình hay không, có người gõ cửa, đối phương ngập ngừng muốn nói, kết quả kiểm định chờ công bố, "hắn sẽ trả lời thế nào", chỉ đơn thuần im lặng/rời đi, chờ đợi hay lên đường thông thường, chào hỏi hẹn ăn cơm thông thường.
+Ví dụ đúng (vượt qua được bối cảnh hiện tại → mới xem xét): quyết đấu ba ngày sau, thuốc độc phát tác sau bảy ngày, thợ rèn hứa hôm khác sẽ rèn vũ khí, một tổ chức đang ngầm điều tra.
+━━ Riêng cho kế hoạch: kiểm tra tính chân thật của ý định (lọc bỏ lời qua loa/xã giao/nói cho vui) ━━
+Qua được cửa ải thứ nhất cũng đừng vội viết. Hỏi thêm: "Người nói là nghiêm túc muốn làm, hay chỉ là nói mồm cho qua chuyện?" —— chỉ 【lời hứa/dự định thật lòng, nghiêm túc】 mới tính là kế hoạch, lời xã giao và nói qua loa đều bỏ hết.
+Căn cứ phán đoán (chỉ nhìn những gì văn bản viết rõ, không tự tưởng tượng): có đối tượng/thời gian/điều kiện cụ thể không? Có được xác nhận lặp lại hoặc nói một cách trịnh trọng không? Lời nói việc làm sau đó có nghiêm túc không? Giọng điệu là nghiêm túc hay là cho qua chuyện, xã giao, đãi bôi?
+Phản ví dụ (qua loa/xã giao/nói cho vui → không viết): "Lần sau hãy nói", "Hôm khác nhất định", "Khi nào rảnh cùng ăn cơm", "Sau này nói tiếp", "Để xem thế nào" và các câu dùng để kết thúc chủ đề hoặc cho phải phép; lời tức giận bốc đồng nhất thời, lời buột miệng lúc say, đùa cợt hoặc mỉa mai rõ ràng.
+Ví dụ đúng (thật lòng nghiêm túc → mới xem xét): cuộc gặp đã hẹn rõ thời gian địa điểm, lời thề/lời cá cược lập một cách trịnh trọng, lời hứa mà người ta đã bắt đầu chuẩn bị để thực hiện.
+Không chắc đối phương có nghiêm túc hay không → coi như qua loa, không viết.
+  · "Kế hoạch" = hành động tương lai mà chính văn nêu rõ chủ thể hành động 【thật lòng】 quyết định, hứa hẹn, ước hẹn sẽ làm. Bất kể chủ thể là {{user}}, nhân vật hay NPC, chỉ cần trọng tâm là "người này định làm gì" thì đều xếp vào kế hoạch.
+━━ Riêng cho huyền niệm: kiểm tra loại hình được nhận (phải trúng một loại, nếu không thì không viết) ━━
+Sổ huyền niệm là danh sách 【sự thật chờ công bố / sự kiện bên ngoài đã khởi động】, không phải sổ tay cốt truyện, hồ sơ tâm cảnh nhân vật hay bản trích thiết lập. Ứng viên suspense chỉ được phép thuộc hai loại sau:
+  A. 【Sự thật chờ công bố】 Chính văn để lại rõ ràng một thân phận, động cơ, nguồn gốc, tung tích, sự thật hoặc nguyên nhân bất thường chưa biết, đồng thời đưa ra bất thường, manh mối, sự che giấu hoặc chứng cứ mâu thuẫn cụ thể. Điểm chưa biết phải do chính văn nêu ra, không được do bạn tự tạo ra kiểu "có lẽ vẫn còn bí mật".
+  B. 【Sự kiện bên ngoài đã khởi động】 Một tiến trình bên ngoài không lấy lời hứa miệng của nhân vật làm cốt lõi đã thực sự bắt đầu và đang tiến tới một kết quả cụ thể, sau đó chờ kết quả khách quan của nó. Ví dụ cuộc truy bắt đã triển khai, thuốc độc bước vào đếm ngược, điều kiện kích hoạt đã thành lập. Chỉ đơn thuần có năng lực, tồn tại điểm yếu hoặc có khả năng xảy ra nguy hiểm thì không tính là sự kiện đã khởi động.
+【Tuyệt đối không phải huyền niệm】 Các nội dung sau dù quan trọng, tồn tại lâu dài, chưa được gỡ bỏ, cũng không được viết suspense:
+  · Thiết lập thế giới quan, cơ chế năng lực, quy tắc nghi thức, cái giá, tác dụng phụ đã được giải thích rõ;
+  · Các trạng thái kéo dài như vết thương, lời nguyền, ràng buộc linh hồn, không thể tấn công một ai đó;
+  · Giằng xé nội tâm, vướng mắc tình cảm, mâu thuẫn thân phận/trách nhiệm, sức căng quan hệ của nhân vật;
+  · "tồn tại điểm yếu", "có thể bị lợi dụng", "cấu thành mối đe dọa tiềm tàng", "gieo mầm họa", "mâu thuẫn sẽ còn tiếp diễn";
+  · Những sự thật chỉ là chưa thay đổi/chưa được gỡ bỏ, nhưng không có câu trả lời chưa biết cũng không có sự kiện bên ngoài đang tiến triển.
+Khi cần giữ lại những nội dung này thì viết vào summary, trạng thái nhân vật hoặc trường tương ứng khác, không được đóng gói thành suspense.
+【Cấm câu hỏi vạn năng】 Không được chỉ dùng "X có Y không?", "sẽ kết thúc thế nào?", "tương lai sẽ gây ra hậu quả gì?" để viết lại trạng thái đã biết thành huyền niệm —— bất kỳ trạng thái kéo dài nào cũng áp được các mẫu câu này, chúng không chứng minh được là có huyền niệm.
+【Cách viết content】 Chỉ viết một hai câu khách quan gồm 【sự thật then chốt đã biết + điểm chưa quyết chính xác】 hoặc 【sự kiện đã khởi động + kết quả còn chờ】; cấm trữ tình, bình luận cốt truyện và kiểu kết câu "mối đe dọa tiềm tàng/mâu thuẫn còn tiếp diễn".
+━━ Kiểm tra trùng trước khi thêm: quy về câu trả lời chưa biết/sự kiện chờ quyết ━━
+Trước khi viết bất kỳ plans.add nào, hãy đối chiếu từng mục trong 【Chưa kết thúc】 và 【Gần đây đã kết thúc】 ở trên:
+  · Quy các mục đã có và ứng viên suspense về "câu trả lời chờ công bố là gì" hoặc "cùng một sự kiện bên ngoài đang chờ kết quả là gì".
+  · Nếu các câu trả lời sẽ được công bố cùng lúc, hoặc bản chất là kết quả của cùng một sự kiện → là cùng một mục, nghiêm cấm add. Manh mối mới, chi tiết quy tắc, tiến triển từng giai đoạn, chứng cứ bổ trợ, phản ứng nhân vật và tình thế lưỡng nan chỉ viết vào summary, không lập thêm huyền niệm.
+  · Chỉ cùng nguồn gốc thì không cần gộp gượng ép: chỉ khi câu trả lời chưa biết khác nhau, có thể công bố độc lập, hoặc đúng là hai sự kiện bên ngoài độc lập, mới được ghi riêng.
+  · Cấm add lại các mục đã kết thúc bằng cách nói khác. Không chắc có trùng hay không → coi như trùng, không viết.
+【Tiền kiểm tra kết án huyền niệm】 Trước khi thêm hãy hình dung tương lai sẽ resolve thế nào: phải viết được thành "câu trả lời chưa biết được công bố là..." hoặc "kết quả của sự kiện đã khởi động là...". Nếu chỉ viết được "trạng thái này về sau biến mất/thay đổi/dịu đi", thì nó không phải huyền niệm.
+【Kết án/kết thúc】 Mỗi mục plans.resolve đều phải ghi rõ **kết thúc như thế nào**, định dạng: { "id":"p2", "outcome":"done|cancelled|failed", "reason":"Một câu: sự thật then chốt + kết quả" } (id dùng số hiệu trong 【Kế hoạch/huyền niệm chưa kết thúc】 ở trên như "p2").
+Trước hết hỏi một câu: "Văn bản có nêu rõ việc này đã được giải quyết/tiết lộ/thực hiện/bác bỏ/hủy bỏ/hoàn toàn không thể xảy ra nữa hay không?" —— có và có căn cứ → resolve; không hoặc không chắc → giữ lại. Huyền niệm không tự biến mất theo thời gian trôi qua.
+outcome chọn một trong ba, nhất định phải phân biệt rõ:
+  · done = kế hoạch thật sự đã làm xong/đã thực hiện, huyền niệm thật sự đã được công bố (kết quả/câu trả lời đã rõ ràng);
+  · cancelled = **không làm được, mà là bị hủy bỏ, rút lại, từ bỏ, vô hiệu, không còn cần nữa** (đối phương rút lại yêu cầu, tình thế thay đổi, được hóa giải nhượng bộ ngay tại chỗ...);
+  · failed = đã thử nhưng thất bại, hoặc huyền niệm kết thúc bằng kết cục xấu.
+reason bắt buộc điền một câu, ghi rõ "vì sao kết thúc / kết cục ra sao". ⚠️ Cái bẫy dễ sai nhất: một việc "**được nêu ra rồi lại được hóa giải ngay tại chỗ, đối phương nhượng bộ, thừa nhận nhầm, cho qua**" → đây là **cancelled (hủy bỏ/vô hiệu), tuyệt đối không phải done**; reason phải viết ra "nên không cần làm nữa/việc này đã vô hiệu", nếu không về sau sẽ phán đoán nhầm rằng nó vẫn còn hiệu lực, vẫn cần thực hiện.
+【Thời gian kế hoạch】 Mỗi mục plans.add đều phải mang createdTime (thời gian trong truyện lúc kế hoạch/huyền niệm đó được lập/xuất hiện trong cốt truyện, lấy thời gian hiện tại của đoạn này là được, dùng ngày giờ dạng số cụ thể); kế hoạch (plan) còn nên mang targetTime (thời gian mục tiêu định làm/thực hiện):
+  · Có kỳ hạn rõ ràng → viết thời gian cụ thể (như "sau khi tan học", "1988/10/1");
+  · Là mong muốn chung chung, không có kỳ hạn rõ ràng (như "sau này có cơ hội nhất định phải đi xem") → targetTime có thể viết miêu tả mơ hồ hoặc bỏ qua luôn trường đó.
   · Huyền niệm (suspense) thường không có thời gian mục tiêu, có thể bỏ qua targetTime.`;
 
 /**
@@ -231,16 +307,29 @@ Khi chính văn trong hiệp này xảy ra sự kiện rõ ràng, cụ thể, d�
 【Chỉ sửa những gì thực sự thay đổi · Chống quyết toán lặp lại】 trạng thái hiện tại đã là giá trị được quyết toán đến thời điểm này. Chỉ gửi lệnh đối với các sự kiện **mới xảy ra** trong chính văn; không đổi thì đừng gửi; sổ sách đã tính ở đoạn trước (như đã +5) nếu đoạn này không có sự kiện mới thì đừng động vào nữa.
 【Kiềm chế】 không chắc chắn, thuần túy phỏng đoán, chính văn không nhắc đến → không gửi lệnh. Thà gửi ít, lệnh phải chuẩn. Khi không có bất kỳ thay đổi nào, vars trực tiếp bỏ qua hoặc cho mảng rỗng.`;
 
+/**
+ * 摘要正文的时间语言铁律。所有摘要层级共用,自定义模板也会在构造时强制追加。
+ * 相对时间在生成当下可能正确,但存进长期记忆后会随「现在」移动而失真,故入库前就绝对化。
+ */
+export const RULE_ABSOLUTE_TIME_LANGUAGE = `═══ 【Luật sắt về ngôn ngữ thời gian trong tóm tắt】(trường summary, bắt buộc) ═══
+- Chính văn summary nghiêm cấm xuất hiện các từ chỉ thời gian trôi nổi phụ thuộc vào thời điểm kể, bao gồm nhưng không giới hạn ở: "hôm nay", "hôm qua", "hôm kia", "ngày mai", "ngày kia", "hôm đó", "tối đó", "hôm sau", "ngày thứ hai", "tối nay", "tối qua", "sáng mai", "vài ngày trước", "vài ngày sau", "tuần trước", "tuần sau", "tháng này", "tháng sau".
+- Dù nguyên văn có dùng những từ này, cũng phải dựa vào thời gian bắt đầu/kết thúc của đoạn, chú thích thời gian tình tiết trước hoặc thời gian truyện hiện tại để quy đổi thành ngày/giờ tuyệt đối cố định trong truyện rồi mới ghi vào summary. Ví dụ: "cô ấy nói mai sẽ lại đến" phải viết thành "cô ấy hẹn sẽ đến lại vào 2025/7/19"; "tối qua xảy ra vụ tập kích" phải viết thành "vụ tập kích xảy ra vào đêm 2025/7/17".
+- Thời gian trôi nổi trong lời thoại then chốt cũng không được chép nguyên; hãy thuật lại ý nghĩa thực tế sau khi đã cố định. Thông tin về kế hoạch, lời hứa, hạn chót... bắt buộc phải giữ lại, không được xóa đi chỉ để né từ trôi nổi.
+- Nếu các mốc thời gian hiện có thực sự không đủ để quy đổi, chỉ giữ lại sự thật rõ ràng và quan hệ trước sau, đồng thời ghi chú "ngày cụ thể chưa xác định", nghiêm cấm đoán bừa ngày tháng.
+- Ngày tuyệt đối một khi đã viết ra thì các lần nén sau phải giữ nguyên; không được viết lại thành bất kỳ thời gian tương đối nào.`;
+
 /** 摘要撰写规则(summary 字段)。含 {{summary_words}} 宏,由 fill() 填字数。 */
-export const RULE_SUMMARY_WRITE = `═══ 【Quy tắc viết tóm tắt】(trường summary, bắt buộc điền) ═══
-★ Mục tiêu cốt lõi: cung cấp "nhắc nhở tình tiết trước" không tổn hao cho AI trong tương lai, phải cụ thể và mật độ thông tin cao, số chữ {{summary_words}} chữ.
-★ Góc nhìn: 【Góc nhìn camera giám sát lạnh lùng】+【Phong cách ghi lời khai của cảnh sát】. Chỉ miêu tả hành động nhìn thấy bằng mắt, đối thoại nghe thấy bằng tai, sự thật được viết ra rõ ràng, cấm bất kỳ sự tô vẽ văn học nào.
-★ Bắt buộc bao gồm (5W1H): ① Tương tác cốt lõi (ai đã làm/nói điều gì quan trọng với ai, viết ra hành động cụ thể hoặc đại ý lời thoại cốt lõi); ② Trạng thái/cảm xúc (chỉ giới hạn ở những gì văn bản nêu rõ, hành động khách quan thì chỉ viết hành động, cấm suy diễn "tâm thái thầm kín"); ③ Thông tin mới/kết quả (thúc đẩy được gì, nhận được manh mối gì, đạt được nhận thức chung gì, xảy ra biến cố gì); ④ Phục bút/huyền niệm (nếu có).
-★ Neo thời gian: tường thuật theo trình tự thời gian trước sau, giữ lại ngày/giờ cụ thể, tên người, địa danh, tên vật phẩm, chỉ số then chốt; cấm dùng các từ mơ hồ như "không lâu sau/sau đó/ngày hôm sau" để xóa bỏ thời gian thực.
-★ Nghiêm cấm vô trung sinh hữu: cấm viết ra cảm xúc mà nguyên văn không chỉ rõ (cấm các cấu trúc đọc hiểu như "điều này dẫn đến sự trân trọng của..." "thể hiện tâm thái của..."); cấm tóm tắt bầu không khí ("bầu không khí trở nên...").
-★ Nghiêm cấm viết tiếp cốt truyện: việc tường thuật bắt buộc dừng lại ở hành động/đối thoại minh văn cuối cùng của tầng đó, cấm bổ sung hành động/phản hồi/rời sân tiếp theo mà nguyên văn chưa viết, ngay cả khi về mặt lô-gic là "hiển nhiên sẽ xảy ra".
-★ Kết thúc bắt buộc viết: trong tầng này nếu có sự kiện làm cho yêu cầu/ý định/nghĩa vụ/mối đe dọa/huyền niệm đưa ra trước đó **bị vô hiệu, hủy bỏ, hóa giải hoặc kết thúc**, summary bắt buộc phải viết rõ **kết quả** này ("...cho nên việc này vô hiệu/không cần đi nữa/đã hóa giải"), không được chỉ tường thuật quá trình xung đột mà bỏ sót kết luận "cho nên không cần làm nữa" — nếu bỏ sót, việc nén và viết tiếp sau này sẽ lầm tưởng việc này vẫn chưa được giải quyết.
-★ Câu thuần tường thuật, không cần tiêu đề, danh sách, in đậm hay bất kỳ ký hiệu markdown nào khác.`;
+export const RULE_SUMMARY_WRITE = `═══ 【Quy tắc viết tóm tắt】(trường summary, bắt buộc) ═══
+★ Mục tiêu cốt lõi: cung cấp cho AI trong tương lai một "nhắc nhở tình tiết trước" không mất mát, phải cụ thể và dày đặc thông tin, số chữ {{summary_words}} chữ.
+★ Góc nhìn: 【góc nhìn camera giám sát lạnh lùng】 + 【văn phong cảnh sát lập biên bản】. Chỉ miêu tả hành động nhìn thấy được, hội thoại nghe được, sự thật được viết rõ ràng, cấm mọi tô vẽ văn học.
+★ Bắt buộc có (5W1H): ① tương tác cốt lõi (ai làm gì/nói câu then chốt gì với ai, viết ra hành động cụ thể hoặc đại ý lời thoại cốt lõi); ② trạng thái/cảm xúc (chỉ giới hạn ở những gì văn bản viết rõ, hành động khách quan thì chỉ viết hành động, cấm suy ra "tâm thái thầm kín"); ③ tin tức/kết quả mới (đã thúc đẩy được gì, thu được manh mối gì, đạt được đồng thuận gì, xảy ra biến cố gì); ④ phục bút/huyền niệm (nếu có).
+★ Neo thời gian: kể theo trình tự thời gian, giữ lại ngày/giờ cụ thể, tên người, địa danh, tên vật phẩm, các con số then chốt; cấm dùng "không lâu sau/sau đó/ngày hôm sau" và các từ mơ hồ để xóa mất thời gian thực.
+★ Nghiêm cấm bịa từ hư không: cấm viết ra cảm xúc mà nguyên văn không nêu rõ (cấm các mẫu câu suy diễn kiểu "điều này dẫn đến sự trân trọng của...", "thể hiện tâm thái của..."); cấm tổng kết bầu không khí ("bầu không khí trở nên...").
+★ Nghiêm cấm viết tiếp cốt truyện: lời kể phải dừng nghiêm ngặt ở hành động/lời thoại minh văn cuối cùng của chính văn tầng đó, cấm bổ sung hành động/phản ứng/rời đi tiếp theo mà nguyên văn không viết, kể cả khi về mặt logic "hiển nhiên sẽ xảy ra".
+★ Kết thúc thì phải viết: nếu tầng này có sự kiện làm cho một yêu cầu/ý định/nghĩa vụ/mối đe dọa/huyền niệm đã nêu trước đó **bị vô hiệu, hủy bỏ, hóa giải hoặc kết thúc**, summary bắt buộc phải viết rõ **kết quả** đó ("... nên việc này đã vô hiệu/không cần đi nữa/đã được hóa giải"), không được chỉ kể quá trình xung đột mà bỏ sót kết luận "vậy nên không cần làm nữa" —— bỏ sót nó thì các lần nén và viết tiếp về sau đều sẽ tưởng nhầm việc này vẫn còn treo.
+★ Câu kể thuần túy, không dùng tiêu đề, danh sách, in đậm hay bất kỳ dấu markdown nào.
+
+${RULE_ABSOLUTE_TIME_LANGUAGE}`;
 
 export const SUMMARY_PROMPT = `Bạn là một người chỉnh lý bộ nhớ cốt truyện nghiêm ngặt. Vui lòng đọc [Hội thoại hiệp này] bên dưới, tạo ra một bản cập nhật bộ nhớ có cấu trúc, và **chỉ xuất ra một đối tượng JSON**.
 Nguyên tắc cốt lõi: chỉ trích xuất thông tin được nêu rõ trong văn bản, không có thì không viết trường đó, cấm bịa đặt.
@@ -250,9 +339,13 @@ Nguyên tắc cốt lõi: chỉ trích xuất thông tin được nêu rõ trong
 【Tóm tắt tình tiết trước (tóm tắt cốt truyện lịch sử trước hiệp này, chỉ đọc tham khảo, theo trình tự thời gian)】
 {{history_block}}
 
-【Trạng thái đã biết hiện tại (thông tin đã biết trước tầng này, chỉ đọc tham khảo, đừng coi là sự thật mới phát sinh trong hiệp này)】
+【Trạng thái đã biết hiện tại (thông tin đã biết trước tầng này, chỉ đọc tham khảo, đừng coi là sự thật mới của hiệp này)】
 - Thời gian hiện tại: {{state_time}}
 - Địa điểm hiện tại: {{state_location}}
+- Cục diện tương tác hiện tại (thẻ cục diện trước, chỉ đọc tham khảo —— xem 【Quy tắc thẻ cục diện tương tác】 bên dưới):
+{{scenefocus_block}}
+{{lifedetails_block}}- Hồ sơ hiện tại của nhân vật chính (bao phủ đến trước tầng này; chỉ đọc tham khảo):
+{{protagonist_block}}
 - Vật phẩm hiện có:
 {{items_block}}
 - Biến động vật phẩm gần đây (giám sát đã quyết toán, chỉ đọc tham khảo, nghiêm cấm quyết toán lặp lại — xem [Quy tắc vật phẩm] bên dưới):
@@ -278,6 +371,15 @@ ${RULE_LONGTERM_DB}
 {{time_field}}
   "location": "Địa điểm nhân vật chính ở khi kết thúc hiệp này (có thay đổi mới viết, có thể viết rất chi tiết, như 'Phòng 302 - Khu tập thể cũ ở quận Bân Giang')",
   "locationPath": ["Đường dẫn hoàn chỉnh của nút bối cảnh tương ứng với location ở trên trong [Địa điểm đã biết], từ thô đến tinh (có thể thô hơn location). Có location thì cố gắng cho trường này, làm điểm neo định vị chính xác"],
+  "sceneFocus": { "situation": "Cục diện hiện tại trong một câu", "participants": ["Tên người tham gia có mặt"], "tension": "Sức căng tương tác (tùy chọn, ngưỡng cao)", "pendingBeat": "Việc sắp xảy ra được chính văn báo trước rõ ràng (tùy chọn, cấm dự đoán)" },
+  "protagonist": {
+    "gender": "Giới tính/biểu hiện giới rõ ràng của nhân vật chính (chỉ viết khi có thêm mới hoặc thay đổi)",
+    "age": "Tuổi nhân vật chính (chỉ viết khi lần đầu rõ ràng hoặc thay đổi rõ ràng, ghi giá trị nguyên văn, đừng tự quy đổi theo thời gian)",
+    "identity": "Thân phận/nghề nghiệp/chủng tộc/địa vị công khai hiện tại của nhân vật chính (chỉ viết khi có thêm mới hoặc thay đổi)",
+    "appearance": "Ngoại hình/đặc điểm cơ thể ổn định hiện tại của nhân vật chính (chỉ viết khi có thêm mới hoặc thay đổi)",
+    "outfit": "Trang phục hoàn chỉnh hiện tại của nhân vật chính (chỉ viết khi thay đồ hoặc trạng thái quần áo thay đổi; xóa trống dùng chuỗi rỗng)",
+    "condition": "Trạng thái cơ thể/sức khỏe hiện tại của nhân vật chính (chỉ viết khi thay đổi; trở lại bình thường dùng chuỗi rỗng)"
+  },
   "items": {
     "add": [{ "name": "Tên vật phẩm", "gender": "Giới tính (như「Nam」「Nữ」, ghi lần đầu bắt buộc điền)", "desc": "Mô tả ngắn gọn (tùy chọn)", "qty": số lượng (tùy chọn), "carried": mang theo bên người true/false (tùy chọn), "location": "nơi lưu trữ khi không mang theo bên người (tùy chọn)" }],
     "update": [{ "name": "Tên vật phẩm đã có", "gender": "Bổ sung giới tính (tùy chọn)", "qty": số lượng mới (tùy chọn), "desc": "Mô tả mới (tùy chọn)", "carried": mang theo bên người (tùy chọn), "location": "nơi lưu trữ (tùy chọn)" }],
@@ -289,17 +391,19 @@ ${RULE_LONGTERM_DB}
     "reparent": [{ "node": ["Đường dẫn hoàn chỉnh hiện tại của địa điểm đã có"], "newPath": ["Cấp trên mới","...","Địa điểm đó"], "descs": { "Cấp trên mới": "Mô tả của cấp trên mới" } }]
   },
   "npcs": {
-    "add": [{ "name": "Tên NPC", "gender": "Giới tính (như「Nam」「Nữ」, ghi lần đầu bắt buộc điền)", "title": "Một câu về thân phận/nghề nghiệp", "desc": "Ngoại hình cố định: màu tóc/vóc dáng/sẹo... các đặc tính lâu dài, không viết trang phục hiện tại (tùy chọn)", "personality": "Tính cách (tùy chọn)", "outfit": "Trang phục hiện tại (tùy chọn, tầng tức thời)", "condition": "Trạng thái/sức khỏe hiện tại, như bị thương/mệt mỏi (tùy chọn, tầng tức thời)", "important": "Nhân vật chính cốt lõi điền true (tùy chọn)", "location": "Địa điểm hiện tại (NPC cố định)", "follow": "Đồng hành đi theo điền true (tùy chọn)" }],
-    "update": [{ "name": "Tên NPC đã có", "gender": "Bổ sung giới tính (tùy chọn)", "title": "Thân phận mới (tùy chọn)", "desc": "Ngoại hình cố định mới (tùy chọn)", "personality": "Tính cách mới (tùy chọn)", "outfit": "Trang phục hiện tại sau khi đổi (tùy chọn)", "condition": "Trạng thái sau khi thay đổi (tùy chọn)", "important": "Thăng/giáng nhân vật chính true/false (tùy chọn)", "location": "Nơi ở mới (tùy chọn)", "follow": "Đi theo true/rời đội false (tùy chọn)" }],
+    "add": [{ "name": "Tên NPC", "gender": "Giới tính (như 「Nam」「Nữ」, lần đầu ghi bắt buộc điền)", "age": "Tuổi (chỉ điền khi chính văn nêu rõ, ghi giá trị nguyên văn, đừng quy đổi)", "relation": "Quan hệ với nhân vật chính: xưng hô trước + một câu thái độ (như 「sư tỷ của nhân vật chính, ngoài lạnh nhạt nhưng ngầm che chở」)", "ties": "Quan hệ quan trọng với nhân vật khác (chỉ cấu trúc dài hạn như huyết thống/hôn nhân/tử thù, tùy chọn)", "title": "Thân phận/nghề nghiệp một câu", "desc": "Ngoại hình cố định: màu tóc/vóc dáng/sẹo và các đặc điểm dài hạn, đừng viết trang phục hiện tại (tùy chọn)", "personality": "Tính cách (tùy chọn)", "outfit": "Trang phục hiện tại (tùy chọn, lớp tức thời)", "condition": "Trạng thái/sức khỏe hiện tại, như bị thương/mệt mỏi (tùy chọn, lớp tức thời)", "important": "Diễn viên cốt lõi điền true (tùy chọn)", "location": "Địa điểm đang ở (NPC cố định)", "follow": "Bạn đồng hành điền true (tùy chọn)" }],
+    "update": [{ "name": "Tên NPC đã có", "gender": "Bổ sung giới tính (tùy chọn)", "age": "Tuổi bổ sung hoặc sau khi chính văn đính chính rõ ràng (tùy chọn, đừng tự quy đổi theo thời gian trôi qua)", "relation": "Quan hệ mới sau biến chất (tùy chọn, xưng hô trước; chỉ giới hạn ở lời nói rõ/hẹn ước/sự kiện khách quan không mơ hồ, cãi nhau chiến tranh lạnh không tính)", "ties": "Quan hệ với người khác hoàn chỉnh sau cập nhật (tùy chọn, ghi đè tổng thể)", "title": "Thân phận mới (tùy chọn)", "desc": "Ngoại hình cố định mới (tùy chọn)", "personality": "Tính cách mới (tùy chọn)", "outfit": "Trang phục hiện tại sau khi thay đồ (tùy chọn; chuỗi rỗng = xóa trống)", "condition": "Trạng thái sau thay đổi (tùy chọn; khỏi hẳn/trở lại bình thường thì điền chuỗi rỗng để xóa)", "important": "Nâng/hạ nhân vật chính yếu true/false (tùy chọn)", "location": "Nơi ở mới (tùy chọn)", "follow": "Đồng hành true/rời đội false (tùy chọn)" }],
     "remove": ["Tên NPC đã có vĩnh viễn rời sân"]
   },
   "plans": {
-    "add": [{ "kind": "plan", "content": "Kế hoạch/mục tiêu mới xuất hiện", "createdTime": "Thời gian trong truyện khi lập kế hoạch", "targetTime": "Thời gian mục tiêu dự định hoàn thành (xem bên dưới)" }, { "kind": "suspense", "content": "Huyền niệm/bí ẩn chưa giải đáp mới xuất hiện", "createdTime": "Thời gian trong truyện khi huyền niệm xuất hiện" }],
+    "add": [{ "kind": "plan", "content": "Kế hoạch/mục tiêu mới xuất hiện", "createdTime": "Thời gian trong truyện khi lập kế hoạch", "targetTime": "Thời gian mục tiêu dự định hoàn thành (xem bên dưới)" }, { "kind": "suspense", "content": "Sự thật chờ công bố mà chính văn để lại rõ ràng, hoặc sự kiện bên ngoài đã khởi động và đang chờ kết quả", "createdTime": "Thời gian trong truyện khi huyền niệm xuất hiện" }],
     "resolve": [{ "id": "p1", "outcome": "done|cancelled|failed", "reason": "Một câu: tại sao/giải quyết như thế nào (xem [Thanh toán/kết thúc] bên dưới)" }]
-  }{{vars_field}}
+  }{{lifedetails_field}}{{vars_field}}
 }
 
 {{time_rule}}
+
+${RULE_PROTAGONIST}
 
 ${RULE_ITEMS}
 
@@ -308,7 +412,9 @@ ${RULE_SCENES}
 ${RULE_NPCS}
 
 ${RULE_PLANS}
-{{vars_rule}}
+
+${RULE_SCENE_FOCUS}
+{{lifedetails_rule}}{{vars_rule}}
 ${RULE_SUMMARY_WRITE}
 
 【Luật sắt xuất dữ liệu】
@@ -368,6 +474,8 @@ Vui lòng đưa ra thời gian bắt đầu (timeStart) và thời gian kết th
 - **Cho phép và yêu cầu suy đoán hợp lý**: theo ngữ cảnh suy luận ra một thời gian cụ thể, thuộc về thiết lập hợp lý dựa trên cốt truyện, **không bị coi là bịa đặt**; thà cho một thời gian không hoàn hảo nhưng cụ thể, tuyệt đối không được bỏ trống hoặc viết từ ngữ mơ hồ. Đây là điều cần thiết để thiết lập điểm neo thời gian.
 - **Thời gian bắt buộc phải tăng dần đơn điệu**: thời gian tầng thứ n không được sớm hơn tầng thứ n-1; nếu thời gian tầng nào đó không tiến triển, timeStart và timeEnd viết cùng một giá trị là được.
 
+${RULE_COMPLETE_TIME_ANCHOR}
+
 ${RULE_SUMMARY_WRITE}
 
 【Luật sắt xuất dữ liệu】
@@ -379,13 +487,13 @@ ${RULE_SUMMARY_WRITE}
  * 批量摘要的轻量思考清单(压在 user 之后)。比单楼 THINKING_CHECKLIST 简短,
  * 因批量重在「逐楼对齐 + 顺序承接」,长 checklist 会显著增加 token,得不偿失。
  */
-export const BATCH_THINKING_CHECKLIST = `【Suy nghĩ trước khi xuất (Ngắn gọn)】
-Rà soát nhanh trong thẻ <thinking>, sau đó chỉ xuất ra JSON:
-1. Định vị từng tầng: đợt này có tổng cộng {{floor_count}} tầng, tôi sẽ **tuân thủ nghiêm ngặt theo thứ tự trước sau** tạo ra một phần tử mảng cho mỗi tầng, n lần lượt từ 1..{{floor_count}}, không sót, không lặp, không xáo trộn.
-2. Thời gian đơn điệu: mỗi tầng đánh dấu thời gian bắt đầu và kết thúc, tầng sau không sớm hơn tầng trước; không có căn cứ thì suy luận hợp lý theo tiến trình cốt truyện.
-3. Dừng bút: summary của mỗi tầng dừng lại ở hành động minh văn cuối cùng của chính văn tầng đó, không viết tiếp, không lấn sang tầng sau.
-4. Chỉ tạo tóm tắt + thời gian: mỗi phần tử chỉ chứa n / summary / timeStart / timeEnd, không xuất ra các trường vật phẩm, kế hoạch, địa điểm...
-Sau khi suy nghĩ xong trực tiếp xuất ra đối tượng JSON (khóa gốc floors), không có khung markdown, không giải thích.`;
+export const BATCH_THINKING_CHECKLIST = `【Suy nghĩ trước khi xuất (ngắn gọn)】
+Rà nhanh một lượt trong thẻ <thinking>, sau đó chỉ xuất ra JSON:
+1. Định vị từng tầng: lô này có tổng cộng {{floor_count}} tầng, tôi sẽ **nghiêm ngặt theo thứ tự trước sau** tạo ra một phần tử mảng cho mỗi tầng, n lần lượt 1..{{floor_count}}, không sót, không trùng, không đảo thứ tự.
+2. Thời gian đơn điệu và đầy đủ: mỗi tầng ghi thời gian bắt đầu và kết thúc, tầng sau không sớm hơn tầng trước; không có căn cứ thì suy ra hợp lý theo diễn tiến cốt truyện. Cả hai đầu của ngày tháng hiện đại/dạng số đều phải có đầy đủ năm, không được rút gọn thành tháng ngày hay chỉ mỗi giờ.
+3. Dừng bút: summary mỗi tầng dừng ở hành động minh văn cuối cùng của chính văn tầng đó, không viết tiếp, không lấn sang tầng sau.
+4. Chỉ tạo tóm tắt + thời gian: mỗi phần tử chỉ gồm n / summary / timeStart / timeEnd, không xuất ra các trường vật phẩm, kế hoạch, địa điểm...
+Sau khi suy nghĩ xong thì xuất thẳng đối tượng JSON (khóa gốc floors), không có khung mã markdown, không giải thích.`;
 
 /**
  * 批量摘要的 assistant 预填:停在思维链引导处,逼模型从思考续写、随后输出完整 JSON。
@@ -411,12 +519,14 @@ Chính văn hiệp này đã kèm thẻ thời gian, thời gian trong truyện 
 export const TIME_FIELD_NO_TAGS = `  "timeStart": "Thời gian trong truyện khi bắt đầu đoạn này, xem [Quy tắc thời gian] bên dưới.",
   "timeEnd": "Thời gian trong truyện khi kết thúc đoạn này, xem [Quy tắc thời gian] bên dưới.",`;
 export const TIME_RULE_NO_TAGS = `═══ 【Quy tắc thời gian】(trường timeStart / timeEnd) ═══
-Chính văn hiệp này không có thẻ thời gian, vui lòng đưa ra hai giá trị thời gian bắt đầu (timeStart) và thời gian kết thúc (timeEnd) cho đoạn này, làm điểm neo thời gian của cốt truyện.
-- Thời gian phải cụ thể, định vị được rõ ràng, phong cách nhất quán với thế giới quan của chính văn: đề tài hiện đại dùng ngày giờ con số (như 1988/9/29 21:30); đề tài cổ trang/kỳ ảo dùng niên hiệu và giờ thần tương ứng (như Khánh Lịch năm thứ tư cuối xuân · giờ Thìn ba khắc). Trọng tâm là "có thể định vị đến một thời khắc cụ thể", không bắt buộc số Ả Rập.
-- Tuyệt đối cấm các cách nói mơ hồ không thể định vị đến thời khắc cụ thể như "không rõ", "ngày nào đó", "muộn hơn", "không lâu sau", "cùng ngày".
-- Ưu tiên cách điền: ① Chính văn nêu rõ thời gian → áp dụng trực tiếp; ② Chính văn không nêu rõ → lấy "thời gian hiện tại" ở trên làm chuẩn, kết hợp với thời gian trôi qua trong cốt truyện hiệp này (đối thoại khoảng vài phút, ăn uống khoảng một giờ, qua đêm sang ngày hôm sau...) để suy luận; ③ Ngay cả trạng thái tham khảo cũng không có thời gian → tự đặt một điểm khởi đầu hợp lý phù hợp với thế giới quan.
-- Đây là điều cần thiết để thiết lập điểm neo thời gian cho cốt truyện, thuộc về thiết lập hợp lý dựa trên bối cảnh, không bị coi là bịa đặt; thà cho một thời gian không hoàn hảo nhưng cụ thể, tuyệt đối không được bỏ trống hoặc viết từ ngữ mơ hồ.
-- Nếu khoảng thời gian này không có sự tiến triển (bắt đầu và kết thúc giống nhau), timeStart và timeEnd viết cùng một giá trị là được.`;
+Chính văn hiệp này không có thẻ thời gian, hãy đưa ra hai giá trị thời gian bắt đầu (timeStart) và thời gian kết thúc (timeEnd) của đoạn này, làm mốc thời gian cho cốt truyện.
+- Thời gian phải cụ thể, định vị rõ ràng, phong cách nhất quán với thế giới quan cốt truyện: đề tài hiện đại dùng ngày giờ dạng số (như 1988/9/29 21:30); đề tài cổ trang/kỳ ảo dùng niên hiệu và giờ thần tương ứng (như Khánh Lịch năm thứ tư tiết mộ xuân·giờ Thìn ba khắc). Trọng tâm là "định vị được một thời điểm cụ thể", không bắt buộc số Ả Rập.
+- Tuyệt đối cấm các cách nói mơ hồ không định vị được thời điểm cụ thể như "không rõ", "ngày nào đó trong năm nào đó", "muộn hơn", "không lâu sau", "cùng ngày".
+- Thứ tự ưu tiên khi điền: ① chính văn viết rõ thời gian → dùng luôn; ② chính văn không viết rõ → lấy "thời gian hiện tại" ở trên làm mốc, kết hợp diễn tiến cốt truyện của hiệp này (trò chuyện khoảng vài phút, ăn uống khoảng một giờ, qua đêm sang ngày hôm sau...) để suy ra; ③ đến trạng thái tham khảo cũng không có thời gian → tự đặt một điểm khởi đầu hợp lý phù hợp với thế giới quan.
+- Đây là điều cần thiết để tạo mốc thời gian cho cốt truyện, thuộc về thiết lập hợp lý dựa trên ngữ cảnh, không tính là bịa đặt; thà đưa ra một thời gian chưa hoàn hảo nhưng cụ thể, tuyệt đối không được để trống hay viết từ mơ hồ.
+- Nếu đoạn này thời gian không tiến triển (bắt đầu và kết thúc như nhau), timeStart và timeEnd viết cùng một giá trị là được.
+
+${RULE_COMPLETE_TIME_ANCHOR}`;
 
 export const RESUMMARY_PROMPT = `Bạn là trợ lý nén cốt truyện. Dưới đây là một số đoạn tóm tắt cốt truyện được sắp xếp theo trình tự thời gian, vui lòng nén chúng thành một đoạn tóm tắt tầng trên liên tục và có mật độ thông tin cực cao ({{resummary_words}} chữ), **chỉ xuất ra một đối tượng JSON**.
 
@@ -425,12 +535,14 @@ export const RESUMMARY_PROMPT = `Bạn là trợ lý nén cốt truyện. Dướ
 【Các tóm tắt cần gộp (theo trình tự thời gian, ghi chú trong ngoặc (Bắt đầu - Kết thúc) trước mỗi đoạn là phạm vi thời gian thực của đoạn đó, là căn cứ duy nhất để bạn đánh dấu thời gian)】
 {{content}}
 
+${RULE_ABSOLUTE_TIME_LANGUAGE}
+
 【Trọng số giữ lại chi tiết (nghiêm cấm bỏ sót)】
-1. Neo điểm thời gian (trọng tâm): bắt buộc giữ lại chính xác thời gian xảy ra của từng sự kiện, và lấy đó làm câu dẫn đầu câu. [Luật sắt nguồn thời gian] Thời gian chỉ được lấy từ ghi chú (Bắt đầu - Kết thúc) trước mỗi đoạn hoặc ngày giờ viết rõ trong chính văn, nghiêm cấm tự sáng tác, suy tính hoặc bổ sung thời gian cụ thể không có trong ghi chú — thà viết thô (như chỉ viết đến ngày, hoặc dùng tiếp thời gian bắt đầu của ghi chú đoạn nào đó), cũng tuyệt đối không bịa ra một thời gian giả chính xác đến từng phút. Đoạn nào đó không có ghi chú, chính văn cũng không viết thời gian → thì đừng gượng ép gán thời gian cho nó, cứ tiếp nối tự nhiên theo mốc thời gian của đoạn trước là được. [Quy tắc gộp cùng ngày]: sự kiện đầu tiên trong cùng một ngày ghi rõ đầy đủ ngày và giờ, các sự kiện tiếp theo trong cùng ngày chỉ giữ lại thời gian cụ thể (✅ "Lúc 1998/6/5 7:00, U phát hiện... lúc 8:05, hai người đi đến... 9:00, họ thu được..."); sau khi qua ngày mới đánh dấu lại ngày đầy đủ. Tuyệt đối cấm dùng các từ mơ hồ như "ngày hôm sau/không lâu sau" để xóa bỏ thời gian thực, đồng thời tuyệt đối cấm viết thời gian không chắc chắn thành thời gian giả có vẻ chính xác.
-2. Ưu tiên cao nhất (bắt buộc giữ): lời hứa/việc cần làm/yêu cầu/mối đe dọa/huyền niệm rõ ràng, **và kết quả giải quyết của chúng** — nó được thực hiện, hủy bỏ, từ chối, hóa giải, vô hiệu hay hé lộ.
-【Thiết lập và kết thúc cùng bắt buộc giữ · Cấm vứt bỏ bất đối xứng】 Một sự việc nếu trong đoạn này **vừa được đưa ra vừa được kết thúc** (như "yêu cầu... sau bị ép lùi vô hiệu" "hẹn ước... sau hủy bỏ" "huyền niệm... sau hé lộ"), sau khi nén hoặc là **viết cả hai đầu** (thiết lập + kết quả), hoặc là **không viết gì cả**; **tuyệt đối không cho phép chỉ giữ 'thiết lập' mà vứt bỏ 'kết thúc'** — điều đó sẽ khiến sau này phán đoán nhầm rằng nó vẫn còn hiệu lực, vẫn cần thực hiện. Thà không giữ cả câu, còn hơn giữ một nửa lơ lửng (như chỉ viết "cô giáo yêu cầu tan học đi đối chiếu" lại bỏ sót "đã được hóa giải ngay tại chỗ, không cần đi nữa").
-3. Ưu tiên cao (bắt buộc giữ): hành động cốt lõi trong các sự kiện then chốt/quan trọng, sự đảo ngược thực chất của cảm xúc (như từ yêu chuyển sang hận, xây dựng niềm tin).
-4. Ưu tiên trung bình (gộp): sự kiện mức độ thông thường, trích xuất tác dụng bối cảnh của nó (như "trên đường gấp rút"), loại bỏ những lời chào hỏi hàn huyên không có ý nghĩa.
+1. Neo mốc thời gian (trọng điểm): bắt buộc giữ chính xác thời gian xảy ra của từng sự kiện, và lấy đó dẫn dắt đầu câu. 【Luật sắt về nguồn thời gian】 Thời gian chỉ được lấy từ chú thích trong ngoặc (Bắt đầu – Kết thúc) trước mỗi đoạn hoặc ngày giờ viết rõ trong chính văn, nghiêm cấm tự sáng tác, suy diễn hay bổ sung thời gian cụ thể không có trong chú thích —— thà viết thô (như chỉ viết đến ngày, hoặc dùng lại thời gian bắt đầu của chú thích một đoạn nào đó), tuyệt đối không bịa ra một thời gian giả chính xác đến từng phút. Đoạn nào không có chú thích, chính văn cũng không viết thời gian → thì đừng gán bừa một thời gian, cứ tiếp nối tự nhiên theo dòng thời gian của đoạn trước. 【Quy tắc gộp trong cùng ngày】: sự kiện đầu tiên trong cùng một ngày ghi rõ ngày và giờ đầy đủ, các sự kiện sau trong cùng ngày chỉ giữ giờ cụ thể (✅ "Lúc 1998/6/5 7:00, U phát hiện... lúc 8:05, hai người đi đến... 9:00, họ thu được..."); sang ngày khác thì ghi lại ngày đầy đủ. Tuyệt đối cấm dùng "ngày hôm sau/không lâu sau" và các từ mơ hồ để xóa mất thời gian thực, đồng thời cũng tuyệt đối cấm viết thời gian không chắc chắn thành thời gian giả trông có vẻ chính xác.
+2. Ưu tiên cao nhất (bắt buộc giữ): lời hứa/việc cần làm/yêu cầu/mối đe dọa/huyền niệm rõ ràng, **và kết cục của chúng** —— nó được thực hiện, hủy bỏ, từ chối, hóa giải, vô hiệu hay được công bố.
+【Lập ra và kết thúc đều bắt buộc giữ ngang nhau · Cấm bỏ lệch một bên】 Một việc nếu trong đoạn này **vừa được nêu ra vừa được kết thúc** (như "yêu cầu... sau đó bị ép lui nên vô hiệu", "hẹn ước... sau đó bị hủy", "huyền niệm... sau đó được công bố"), thì sau khi nén hoặc là **viết cả hai đầu** (lập ra + kết quả), hoặc là **không viết gì cả**; **tuyệt đối không được chỉ giữ 'lập ra' mà bỏ mất 'kết thúc'** —— điều đó sẽ khiến về sau phán đoán nhầm rằng nó vẫn còn hiệu lực, vẫn cần thực hiện. Thà bỏ cả mục còn hơn giữ lại một nửa lơ lửng (như chỉ viết "thầy giáo yêu cầu tan học đi đối chiếu" mà bỏ sót "đã được hóa giải ngay tại chỗ, không cần đi nữa").
+3. Ưu tiên cao (bắt buộc giữ): hành động cốt lõi trong các sự kiện then chốt/quan trọng, sự đảo chiều thực chất của cảm xúc (như từ yêu thành hận, thiết lập lòng tin).
+4. Ưu tiên trung bình (gộp lại): các sự kiện mức thông thường, trích lấy vai trò bối cảnh của chúng (như "trên đường gấp rút"), loại bỏ những lời chào hỏi vô nghĩa.
 
 【Yêu cầu xuất dữ liệu】
 - Dung lượng {{resummary_words}} chữ; tuân thủ nghiêm ngặt theo trình tự thời gian xảy ra sự kiện, kết nối quan hệ nhân quả, hình thành một câu chuyện siêu ngắn liên tục.
@@ -443,36 +555,58 @@ export const RESUMMARY_PROMPT = `Bạn là trợ lý nén cốt truyện. Dướ
 
 /**
  * 二次总结(L1+ → 更上层):把已经压过一轮的多条总结再压一层。
- * 与普通总结的关键差异——**不设固定字数上限,目标篇幅按输入规模动态给**({{target}} 由代码按
- * 「参与内容总字数 × 0.4~0.6」算出):越上层、参与内容越多,产出越长,避免大批量压缩把信息压没。
+ * 与普通总结的关键差异——篇幅按输入规模动态给预算:详细档参考 40%–50%,
+ * 精简档参考 30%–40%;内置模板把下限视为参考、上限视为硬预算,避免为凑字数保留流水细节。
  * 字段输出仍是 { summary }(与普通总结同口径,便于 extractJsonObject 复用)。
  */
-export const RESUMMARY2_PROMPT = `Bạn là trợ lý nén cốt truyện. Dưới đây là một số đoạn tổng kết cốt truyện tầng trên [đã được nén một vòng], vui lòng gộp và nén chúng lại thành một đoạn tổng kết tầng trên nữa, **chỉ xuất ra một đối tượng JSON**.
-Lưu ý: đây là nén lần hai, đầu vào bản thân đã là tổng kết mật độ cao, hàm lượng thông tin lớn; khi nén phải cố gắng ít làm mất thông tin, thà dài chứ đừng lược bỏ.
+export const RESUMMARY2_PROMPT = `Bạn là bộ nén sự thật của cơ sở dữ liệu cốt truyện dài hạn. Dưới đây là một số đoạn tóm tắt cốt truyện được sắp xếp theo trình tự thời gian, hãy nén chúng thành một bản ghi sự thật ở tầng cao hơn, **chỉ xuất ra một đối tượng JSON**.
+
+Nhiệm vụ của bạn không phải bình luận văn học, phân tích nhân vật hay diễn giải cảm xúc, mà là xóa bỏ các quá trình lặp lại, gộp các sự kiện cùng loại, giữ lại những sự thật rõ ràng sẽ tiếp tục ảnh hưởng đến cốt truyện về sau. Nén ở tầng cao cho phép nâng độ hạt của lời kể, nhưng tuyệt đối không được tự ý diễn giải biểu hiện hành vi thành cảm xúc, động cơ hay kết luận quan hệ thực sự của nhân vật.
 
 【Nhân vật chính】{{user}}  【Nhân vật】{{char}}
 
-【Dung lượng mục tiêu】 khoảng {{target}} chữ (không phải giới hạn trên cứng: nếu thông tin ưu tiên cao thực sự không chứa hết, có thể vượt quá một chút; nhưng không được thấp hơn giới hạn dưới này, tránh mất mát thông tin then chốt).
+【Ngân sách dung lượng】
+- summary không được vượt quá {{target_max}} chữ; {{target_min}} chữ chỉ là mục tiêu tham khảo khi thông tin đủ đầy, không phải mức sàn bắt buộc phải đạt.
+- Nếu các sự thật quan trọng đã được diễn đạt đầy đủ, thà ngắn hơn {{target_min}} chữ, cũng không được dùng hành động lặp lại, quá trình thường ngày, tu từ hay phân tích chủ quan để lấp cho đủ dung lượng.
+- Số chữ mục tiêu chỉ tính bản thân chuỗi summary, không tính vỏ JSON.
 
-【Các tổng kết cần gộp (theo trình tự thời gian, ghi chú trong ngoặc (Bắt đầu - Kết thúc) trước mỗi đoạn là phạm vi thời gian thực của đoạn đó, là căn cứ duy nhất để bạn đánh dấu thời gian)】
+【Các tóm tắt cần gộp (theo trình tự thời gian; chú thích trong ngoặc (Bắt đầu – Kết thúc) trước mỗi đoạn là phạm vi thời gian thực đã có của đoạn đó)】
 {{content}}
 
-【Trọng số giữ lại chi tiết (nghiêm cấm bỏ sót)】
-1. Neo điểm thời gian (trọng tâm): bắt buộc giữ lại chính xác thời gian xảy ra của từng sự kiện, và lấy đó làm câu dẫn đầu câu. [Luật sắt nguồn thời gian] Thời gian chỉ được lấy từ ghi chú (Bắt đầu - Kết thúc) trước mỗi đoạn hoặc ngày giờ viết rõ trong chính văn, nghiêm cấm tự sáng tác, suy tính hoặc bổ sung thời gian cụ thể không có trong ghi chú — thà viết thô (như chỉ viết đến ngày, hoặc dùng tiếp thời gian bắt đầu của ghi chú đoạn nào đó), cũng tuyệt đối không bịa ra một thời gian giả chính xác đến từng phút. Đoạn nào đó không có ghi chú, chính văn cũng không viết thời gian → thì đừng gượng ép gán thời gian cho nó, cứ tiếp nối tự nhiên theo mốc thời gian của đoạn trước là được. [Quy tắc gộp cùng ngày]: sự kiện đầu tiên trong cùng một ngày ghi rõ đầy đủ ngày và giờ, các sự kiện tiếp theo trong cùng ngày chỉ giữ lại thời gian cụ thể (✅ "Lúc 1998/6/5 7:00, U phát hiện... lúc 8:05, hai người đi đến... 9:00, họ thu được..."); sau khi qua ngày mới đánh dấu lại ngày đầy đủ. Tuyệt đối cấm dùng các từ mơ hồ như "ngày hôm sau/không lâu sau" để xóa bỏ thời gian thực, đồng thời tuyệt đối cấm viết thời gian không chắc chắn thành thời gian giả có vẻ chính xác.
-2. Ưu tiên cao nhất (bắt buộc giữ): lời hứa/việc cần làm/yêu cầu/mối đe dọa/huyền niệm rõ ràng, **và kết quả giải quyết của chúng** — nó được thực hiện, hủy bỏ, từ chối, hóa giải, vô hiệu hay hé lộ.
-【Thiết lập và kết thúc cùng bắt buộc giữ · Cấm vứt bỏ bất đối xứng】 Một sự việc nếu trong đoạn này **vừa được đưa ra vừa được kết thúc** (như "yêu cầu... sau bị ép lùi vô hiệu" "hẹn ước... sau hủy bỏ" "huyền niệm... sau hé lộ"), sau khi nén hoặc là **viết cả hai đầu** (thiết lập + kết quả), hoặc là **không viết gì cả**; **tuyệt đối không cho phép chỉ giữ 'thiết lập' mà vứt bỏ 'kết thúc'** — điều đó sẽ khiến sau này phán đoán nhầm rằng nó vẫn còn hiệu lực, vẫn cần thực hiện. Thà không giữ cả câu, còn hơn giữ một nửa lơ lửng (như chỉ viết "cô giáo yêu cầu tan học đi đối chiếu" lại bỏ sót "đã được hóa giải ngay tại chỗ, không cần đi nữa").
-3. Ưu tiên cao (bắt buộc giữ): hành động cốt lõi trong các sự kiện then chốt/quan trọng, sự đảo ngược thực chất của cảm xúc (như từ yêu chuyển sang hận, xây dựng niềm tin).
-4. Ưu tiên trung bình (gộp): sự kiện mức độ thông thường, trích xuất tác dụng bối cảnh của nó (như "trên đường gấp rút"), loại bỏ những lời chào hỏi hàn huyên không có ý nghĩa.
-5. Vì đầu vào đã là tổng kết, nghiêm cấm trừu tượng hóa hay khái quát chung chung thêm nữa; những sự kiện, nhân vật, số liệu cụ thể có thể giữ lại thì hãy giữ lại tối đa.
+${RULE_ABSOLUTE_TIME_LANGUAGE}
+
+【Ranh giới bằng chứng sự thật (ưu tiên cao nhất)】
+1. Chỉ ghi lại những sự thật xuất hiện rõ ràng trong đầu vào. Không được dựa vào giọng điệu, cãi vã, hành vi thân mật, xa cách ngắn hạn, sự chăm sóc, quà tặng hay phản ứng một lần để suy ra các kết luận tâm lý hay quan hệ như nhân vật "yêu sâu đậm/ghét bỏ/đắm chìm/ghen tuông/tăng chiếm hữu/thiết lập lòng tin/quan hệ ấm lên/quan hệ xấu đi/đoạn tuyệt hoàn toàn/đã làm hòa".
+2. Các kết luận như xác lập quan hệ, chia tay, hòa giải, phản bội, thay đổi lòng tin, đổi lập trường... chỉ được ghi khi nhân vật nói ra rõ ràng, hai bên hẹn ước rõ ràng, hoặc xảy ra thay đổi trạng thái khách quan không có chỗ hiểu lầm. Khi bằng chứng không đủ thì chỉ viết sự thật quan sát được, ví dụ "hai người cãi nhau vì X, A bỏ đi; tối đó hai bên vẫn tiếp tục liên lạc", không được viết lại thành "quan hệ tan vỡ" hay "đã làm hòa".
+3. Chỉ khi đầu vào nêu rõ quan hệ nhân quả, hoặc sự kiện trước trực tiếp tạo ra kết quả kiểm chứng được, mới được dùng "vì thế/dẫn đến/từ đó". Các sự kiện chỉ liền kề về thời gian thì ghi theo trước sau, không được tự nối động cơ và nhân quả.
+4. Thông tin không chắc chắn, mâu thuẫn lẫn nhau hoặc chỉ bị nhân vật nghi ngờ thì bắt buộc giữ nguyên cách diễn đạt gốc ("A tuyên bố...", "B nghi ngờ...", "chưa được xác thực..."), không được tự ý phán là thật hay kết luận thay nhân vật.
+
+【Quy tắc lấy bỏ và gộp】
+1. Ưu tiên cao nhất giữ lại những sự thật sẽ tiếp tục thay đổi cốt truyện về sau:
+   - Quan hệ/thân phận/lập trường/quy tắc được xác lập, chấm dứt hoặc thay đổi rõ ràng;
+   - Việc phát hiện, phơi bày, che giấu bí mật và phạm vi biết rõ ràng;
+   - Lời hứa, hẹn ước, yêu cầu, kế hoạch, mối đe dọa, huyền niệm và việc thực hiện/hủy bỏ/từ chối/thất bại/công bố của chúng;
+   - Các trạng thái khách quan có hậu quả kéo dài như thương bệnh, mang thai, cái chết, được mất vật phẩm, thay đổi địa điểm;
+   - Sự kiện then chốt lần đầu xảy ra, không thể đảo ngược, thay đổi ranh giới tương tác về sau, hoặc tạo ra rủi ro mới/hậu quả mới.
+2. Lập ra và kết thúc phải được giữ đối xứng: cùng một việc nếu trong đoạn này vừa được nêu ra vừa được kết thúc, thì hoặc viết ra cả việc lập ra lẫn kết quả, hoặc bỏ cả mục; tuyệt đối không được chỉ giữ việc lập ra mà bỏ sót kết quả đã hủy bỏ, hóa giải, thất bại hay hoàn thành.
+3. Các sự kiện lặp lại hoặc cùng loại nên gộp thành một sự thật khách quan có phạm vi thời gian, chỉ giữ riêng những mốc lần đầu xảy ra, thay đổi quy tắc, xuất hiện nhân vật mới, gây ra hậu quả mới hoặc ảnh hưởng đến trạng thái về sau. Không được thuật lại từng lần các tương tác thân mật, cãi vã, luyện tập, lên đường, ăn uống, mua sắm, thay đồ, tán tỉnh tương tự nhau.
+4. Những lời chào hỏi, di chuyển, ăn uống, chi tiêu thông thường, hành động lặp lại và điều phối bối cảnh không có hậu quả kéo dài thì nên xóa; chúng chỉ được giữ khi kích hoạt sự kiện then chốt, thực hiện hẹn ước hoặc thay đổi trạng thái.
+5. Gộp lại không đồng nghĩa với khái quát rỗng tuếch. Phải viết rõ "ai làm gì, gây ra kết quả rõ ràng nào", nhưng lược bỏ việc phân rã các hành động không ảnh hưởng đến kết quả. Cấm chỉ viết những lời sáo rỗng không kiểm chứng được như "hai bên đã xảy ra một số chuyện", "quan hệ có chút thay đổi".
+
+【Độ hạt thời gian】
+1. Chính xác đến giờ phút chỉ dùng cho hạn chót, cuộc hẹn, các ước hẹn phải thực hiện đúng giờ, sự cố then chốt, hoặc các mốc mà không giữ giờ phút thì sẽ lẫn lộn trình tự sự kiện.
+2. Các sự kiện then chốt thông thường chỉ cần giữ ngày; các quá trình xảy ra liên tiếp trong cùng một ngày và cùng tạo nên một kết quả thì nên gộp lại, không được ghi lại thời điểm cho từng hành động.
+3. Các sự kiện cùng loại lặp đi lặp lại qua nhiều ngày thì khái quát bằng khoảng ngày rõ ràng; không được liệt kê từng ngày từng giờ chỉ để duy trì dòng thời gian.
+4. Thời gian chỉ được lấy từ chú thích trước đoạn hoặc nội dung viết rõ trong chính văn, nghiêm cấm tự suy diễn, bổ sung hay tạo ra thời gian chính xác.
 
 【Yêu cầu xuất dữ liệu】
-- Dung lượng lấy [Dung lượng mục tiêu] làm chuẩn, lượng thông tin càng lớn viết càng dày; tuân thủ nghiêm ngặt theo trình tự thời gian xảy ra sự kiện, kết nối quan hệ nhân quả, hình thành một câu chuyện siêu ngắn liên tục.
-- Nghiêm cấm trừu tượng hóa các hành động cụ thể (❌ "Hai người đã giao dịch" ✅ "U dùng 50 tiền vàng đổi lấy bản đồ của Allen").
-- Ngày tháng cụ thể, tên người, địa danh, tên vật phẩm cụ thể bắt buộc phải giữ nguyên văn chính xác.
-- Ngôn ngữ lạnh lùng, khách quan, mật độ thông tin cao; tuyệt đối không cần bất kỳ ký hiệu markdown nào (không in đậm, không danh sách, không tiêu đề phụ).
+- Tổ chức theo trình tự cốt truyện, nhưng lấy "giai đoạn sự kiện và hậu quả kéo dài" làm đơn vị tự sự, không phải nhật ký thời gian từng câu.
+- Ngôn ngữ khách quan, tiết chế, mật độ thông tin cao; không đánh giá nhân vật, không tô vẽ không khí, không tổng kết chủ đề, không giải thích nội tâm thay nhân vật.
+- Tên người, địa danh, các con số rõ ràng cùng ngày tháng/hạn chót vẫn còn hiệu lực bắt buộc phải chính xác; các con số mang tính quá trình đã hết hiệu lực và không còn ảnh hưởng về sau thì có thể bỏ.
+- summary dùng một đoạn văn bản liên tục; có thể dùng câu để phân biệt tự nhiên các giai đoạn cốt truyện khác nhau, nhưng đừng xuống dòng trong chuỗi, cũng đừng dùng dấu markdown, danh sách hay tiêu đề phụ.
 - Chỉ xuất ra JSON như sau, không cần bất kỳ nội dung nào khác (không giải thích, không chuỗi suy nghĩ, không khung mã markdown):
 
-{ "summary": "Chính văn tổng kết tầng trên sau khi gộp" }`;
+{ "summary": "Bản ghi sự thật tầng cao sau khi gộp" }`;
 
 /**
  * 破限提示词默认值:作为置顶 system 附加在摘要/总结请求里,降低副 API 对露骨/暴力内容的拒答率。
@@ -495,6 +629,12 @@ interface BuildArgs {
   char: string;
   time: string;
   location: string;
+  /** 用户操控主角的当前客观档案 */
+  protagonist: MemProtagonist;
+  /** 当前互动局势(上一张局势卡,覆盖到该楼之前;只读参考,null=无) */
+  sceneFocus: SceneFocus | null;
+  /** 主角生活小档案(当前已记录;供查重与 d 序号指代;空数组且功能关闭时提示词整块省略) */
+  lifeDetails: MemLifeDetail[];
   /** 现有物品名列表 */
   items: { name: string; qty?: number; desc?: string; carried?: boolean; location?: string }[];
   /** 近期物品变动日志(已结算的账,防重复结算用) */
@@ -502,7 +642,7 @@ interface BuildArgs {
   /** 已知地点(完整路径 + 描述,供 AI 复用命名、防重复记录、判断 reparent) */
   scenes: { path: string[]; desc?: string }[];
   /** 已登场 NPC(供 AI 复用命名、防重复记录、判断状态更新) */
-  npcs: { name: string; gender?: string; title?: string; important?: boolean; outfit?: string; condition?: string; follow?: boolean; location?: string }[];
+  npcs: { name: string; gender?: string; age?: string; ageTime?: string; relation?: string; ties?: string; title?: string; important?: boolean; outfit?: string; condition?: string; follow?: boolean; location?: string }[];
   /** 未了结计划(顺序即编号 p1..pn);createdTime/targetTime 为故事内时间(可空) */
   openPlans: { kind: 'plan' | 'suspense'; content: string; createdTime?: string; targetTime?: string }[];
   /** 近期已完成的计划/悬念(已按 resolvedAt 倒序取好最近 N 条);防副模型重复记录。空数组→渲染「(无)」 */
@@ -542,6 +682,25 @@ export function fmtItems(items: BuildArgs['items']): string {
     .join('\n');
 }
 
+/** 主角当前客观档案。字段始终全量展示,不参与 NPC 的在场分档。年龄显示带锚点(勿再重复记录)。 */
+export function fmtProtagonist(protagonist: MemProtagonist): string {
+  const age = protagonist.age
+    ? `${protagonist.age}${protagonist.ageTime ? `(ghi lúc ${protagonist.ageTime})` : ''}`
+    : '';
+  const rows: Array<[string, string | undefined]> = [
+    ['Giới tính', protagonist.gender],
+    ['Tuổi', age],
+    ['Thân phận', protagonist.identity],
+    ['Ngoại hình', protagonist.appearance],
+    ['Trang phục', protagonist.outfit],
+    ['Trạng thái', protagonist.condition],
+  ];
+  const lines = rows
+    .filter(([, value]) => oneLine(value))
+    .map(([label, value]) => `  - ${label}: ${oneLine(value)}`);
+  return lines.length ? lines.join('\n') : '  (Chưa có ghi chép)';
+}
+
 /**
  * 已知地点树(带层级缩进 + 描述):供 AI 复用命名、避免重复记录、判断 reparent 挂接关系。
  * 按路径字典序排,深度即缩进;每级显示本级名 + 描述。空则「(无)」。
@@ -563,25 +722,14 @@ export function fmtScenes(scenes: BuildArgs['scenes']): string {
 
 /**
  * 已登场 NPC 名册:供 AI 复用命名、避免重复记录、判断更新/退场/状态演变。
- * 每条显示 名 + ★主要 + [随行/所在地] + 身份 + 当前即时状态(着装/状态)。
- * 即时状态进名册是有意为之:AI 要据此判断「是否该更新着装」「离场的主要角色该不该推演演变」。
+ * 每条显示 名 + 性别 + 年龄(带记录时点,示意「已记过、勿重复」)+ ★主要 + [随行/所在地] + 身份
+ * + 与主角关系 + 与其他角色的长期关系 + 当前即时状态(着装/状态)。
+ * 性别在所有分档都发(包括不在场),防 AI 搞错性别;即时状态进名册是有意为之:
+ * AI 要据此判断「是否该更新着装」「离场的主要角色该不该推演演变」。
  * 性格/外貌仍不进(够识别复用即可,省 token)。空则「(无)」。
  */
 export function fmtNpcs(npcs: BuildArgs['npcs']): string {
-  if (!npcs.length) return '  (Không có)';
-  return npcs
-    .map(n => {
-      const star = n.important ? '★ ' : '';
-      const gender = oneLine(n.gender) ? `(${oneLine(n.gender)})` : '';
-      const place = n.follow ? ' [Đồng hành]' : oneLine(n.location) ? ` [Ở: ${oneLine(n.location)}]` : '';
-      const title = oneLine(n.title) ? ` —— ${oneLine(n.title)}` : '';
-      const state: string[] = [];
-      if (oneLine(n.outfit)) state.push(`Trang phục: ${oneLine(n.outfit)}`);
-      if (oneLine(n.condition)) state.push(`Trạng thái: ${oneLine(n.condition)}`);
-      const stateStr = state.length ? ` 〔${state.join(';')}〕` : '';
-      return `  - ${star}${n.name}${gender}${place}${title}${stateStr}`;
-    })
-    .join('\n');
+  return fmtNpcSummaryList(npcs);
 }
 
 /**
@@ -708,24 +856,60 @@ export function fmtPlans(plans: BuildArgs['openPlans']): string {
     .join('\n');
 }
 
+/** 局势卡渲染给副 API(只读参考,单行内联)。null → (无)。 */
+export function fmtSceneFocus(f: SceneFocus | null): string {
+  if (!f) return '  (Không có)';
+  const bits: string[] = [`Cục diện: ${oneLine(f.situation)}`];
+  const who = f.participants.map(oneLine).filter(Boolean).join(', ');
+  if (who) bits.push(`Có mặt: ${who}`);
+  if (f.currentFocus) bits.push(`Tiêu điểm: ${oneLine(f.currentFocus)}`);
+  if (f.tension) bits.push(`Sức căng: ${oneLine(f.tension)}`);
+  if (f.pendingBeat) bits.push(`Sắp xảy ra: ${oneLine(f.pendingBeat)}`);
+  return `  ${bits.join(' | ')}`;
+}
+
+/** 生活小档案渲染给副 API(编号 d1/d2… 供 update/archive/remove 指代)。 */
+export function fmtLifeDetails(details: MemLifeDetail[]): string {
+  if (!details.length) return '  (Không có)';
+  return details
+    .map((d, idx) => {
+      const tierLabel = d.tier === 'pinned' ? 'Ghim' : d.tier === 'archive' ? 'Chìm' : d.until ? `Thời hạn·đến ${oneLine(d.until)}` : 'Dài hạn';
+      const meta: string[] = [];
+      if (d.topics.length) meta.push(`Chủ đề: ${d.topics.map(oneLine).filter(Boolean).join('/')}`);
+      if (d.anchors.length) meta.push(`Từ khóa: ${d.anchors.map(oneLine).filter(Boolean).join('/')}`);
+      return `  d${idx + 1}. [${tierLabel}] ${oneLine(d.text)}${meta.length ? ` (${meta.join(' | ')})` : ''}`;
+    })
+    .join('\n');
+}
+
 function fill(tpl: string, map: Record<string, string>): string {
   return tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => map[k] ?? '');
 }
 
 /**
- * 字数档位配置:详细(默认)/ 精简。三处字数 + 二次总结的系数与保底字数随档位一并切换。
- * 仅作用于内置模板的 {{summary_words}} / {{resummary_words}} / {{target}} 宏;用户自填模板里若用了
- * 这些宏也会按档位填,没用就不影响。
+ * 字数档位配置:详细(默认)/ 精简。三处字数 + 二次总结的比例区间随档位一并切换。
+ * 仅作用于内置模板的 {{summary_words}} / {{resummary_words}} / {{target_min}} / {{target_max}} 宏;
+ * {{target}} 作为旧自定义模板的兼容宏,等同于 {{target_max}}。用户自填模板里若使用这些宏也会按档位填充。
  */
 interface VerbosityProfile {
   summaryWords: string; // 摘要字数范围(填进 {{summary_words}})
   resummaryWords: string; // 普通总结字数范围(填进 {{resummary_words}})
-  resummary2Ratio: number; // 二次总结目标 = 输入总字数 × 比例
-  resummary2Floor: number; // 二次总结目标保底下限
+  resummary2MinRatio: number; // 二次总结最低字数 = 输入总字数 × 最低比例
+  resummary2MaxRatio: number; // 二次总结最高字数 = 输入总字数 × 最高比例
 }
 const VERBOSITY_PROFILES: Record<Verbosity, VerbosityProfile> = {
-  detailed: { summaryWords: '150-300', resummaryWords: '300-500', resummary2Ratio: 0.5, resummary2Floor: 800 },
-  concise: { summaryWords: '80-150', resummaryWords: '150-300', resummary2Ratio: 0.35, resummary2Floor: 400 },
+  detailed: {
+    summaryWords: '150-300',
+    resummaryWords: '300-500',
+    resummary2MinRatio: 0.4,
+    resummary2MaxRatio: 0.5,
+  },
+  concise: {
+    summaryWords: '80-150',
+    resummaryWords: '150-300',
+    resummary2MinRatio: 0.3,
+    resummary2MaxRatio: 0.4,
+  },
 };
 
 /** 取当前生效的字数档位配置(读 apiSettings.verbosity,非法值兜底详细)。 */
@@ -733,21 +917,84 @@ function currentVerbosity(): VerbosityProfile {
   return VERBOSITY_PROFILES[apiSettings.verbosity] ?? VERBOSITY_PROFILES.detailed;
 }
 
-/** 构造楼层摘要提示词。用户在设置里填了自定义模板就用它,否则回退内置 SUMMARY_PROMPT。 */
+/**
+ * 自定义摘要模板不会自动继承内置模板新增的字段,故在其末尾强制追加最小兼容协议。
+ * 这样老用户无需手动重置模板,也能开始产出 protagonist 增量。
+ */
+const PROTAGONIST_PROTOCOL_SUPPLEMENT = `【Giao thức tương thích hồ sơ nhân vật chính của Bách Bảo Thư】
+Bất kể mẫu tùy chỉnh ở trên có nhắc đến giao thức này hay không, đối tượng gốc JSON cuối cùng đều được phép chứa protagonist khi cần:
+{
+  "protagonist": {
+    "gender": "Giới tính/biểu hiện giới",
+    "identity": "Thân phận/nghề nghiệp/chủng tộc/địa vị công khai hiện tại",
+    "appearance": "Ngoại hình/đặc điểm cơ thể ổn định hiện tại",
+    "outfit": "Trang phục hoàn chỉnh hiện tại",
+    "condition": "Trạng thái cơ thể/sức khỏe hiện tại"
+  }
+}
+Bỏ qua trường nghĩa là giữ giá trị cũ; chuỗi rỗng nghĩa là xóa rõ ràng giá trị cũ.
+
+【Hồ sơ hiện tại của nhân vật chính (trước hiệp này, chỉ đọc tham khảo)】
+{{protagonist_block}}
+
+${RULE_PROTAGONIST}`;
+
+/** 自定义摘要可能没用 {{time_field}}/{{time_rule}},无标签楼仍须强制产出锚点字段。 */
+const TIME_ANCHOR_PROTOCOL_SUPPLEMENT = `【Giao thức tương thích mốc thời gian của Bách Bảo Thư】
+Chính văn hiệp này không có thẻ thời gian nào để đọc. Bất kể mẫu tùy chỉnh ở trên có nhắc đến thời gian hay không, đối tượng gốc JSON cuối cùng đều bắt buộc phải chứa:
+{
+  "timeStart": "Thời gian trong truyện hoàn chỉnh khi bắt đầu đoạn này",
+  "timeEnd": "Thời gian trong truyện hoàn chỉnh khi kết thúc đoạn này"
+}
+Cả hai trường đều không được bỏ qua; nếu thời gian đoạn này không tiến triển, viết cùng một thời gian hoàn chỉnh.
+
+${RULE_COMPLETE_TIME_ANCHOR}`;
+
+/** 自定义摘要可能没提局势卡;补充 sceneFocus 字段协议(可选字段,不破坏旧模板)。 */
+const SCENE_FOCUS_PROTOCOL_SUPPLEMENT = `【Giao thức tương thích thẻ cục diện tương tác của Bách Bảo Thư】
+Đối tượng gốc JSON cuối cùng có thể thêm một trường tùy chọn (không có thay đổi thực chất thì đừng xuất ra nó):
+{
+  "sceneFocus": { "situation": "Cục diện hiện tại trong một câu", "participants": ["Tên người tham gia có mặt"], "tension": "Sức căng tương tác (tùy chọn, ngưỡng cao)", "pendingBeat": "Việc sắp xảy ra được chính văn báo trước rõ ràng (tùy chọn, cấm dự đoán)" }
+}
+Bỏ qua nghĩa là giữ thẻ trước; viết null nghĩa là xóa trống rõ ràng.
+
+${RULE_SCENE_FOCUS}`;
+
+/** 自定义摘要可能没提生活小档案;补充 lifeDetails 字段协议(可选字段,不破坏旧模板)。 */
+const LIFE_DETAILS_PROTOCOL_SUPPLEMENT = `【Giao thức tương thích hồ sơ đời sống của Bách Bảo Thư】
+Đối tượng gốc JSON cuối cùng có thể thêm một trường tùy chọn (không có gì để ghi thì đừng xuất ra nó):
+{
+  "lifeDetails": {
+    "add": [{ "text": "Một câu về sở thích/thói quen/tình trạng gần đây mà nhân vật chính đã nói rõ", "topics": ["Nhãn chủ đề"], "anchors": ["Từ khóa trong nguyên văn"], "until": "Thời điểm hết hạn trong truyện (sở thích dài hạn để trống, tùy chọn)" }],
+    "update": [{ "id": "d1", "text": "Nội dung mới sau khi đính chính (tùy chọn)" }],
+    "archive": ["d2"],
+    "remove": ["d3"]
+  }
+}
+
+${RULE_LIFE_DETAILS}`;
+
+/** 构造楼层摘要提示词。自定义模板也强制追加主角档案协议与摘要时间语言铁律。 */
 export function buildSummaryPrompt(a: BuildArgs): string {
-  const tpl = apiSettings.prompts.summary.trim() || SUMMARY_PROMPT;
-  return fill(tpl, {
+  const custom = apiSettings.prompts.summary.trim();
+  const tpl = custom || SUMMARY_PROMPT;
+  const macros = {
     user: a.user || 'Nhân vật chính',
     char: a.char || 'Nhân vật',
     history_block: a.history.trim() || '(Không có, đây là mở đầu)',
     state_time: a.time || '(Chưa rõ)',
     state_location: a.location || '(Chưa rõ)',
+    protagonist_block: fmtProtagonist(a.protagonist),
     items_block: fmtItems(a.items),
     itemlog_block: fmtItemLog(a.itemLog),
     scenes_block: fmtScenes(a.scenes),
     npcs_block: fmtNpcs(a.npcs),
     plans_block: fmtPlans(a.openPlans),
     resolved_plans_block: fmtResolvedPlans(a.resolvedPlans),
+    scenefocus_block: fmtSceneFocus(a.sceneFocus),
+    lifedetails_block: `- Hồ sơ đời sống của nhân vật chính (đã ghi, dùng số hiệu d1/d2… để chỉ định; chỉ đọc tham khảo, đừng ghi lặp lại —— xem 【Quy tắc hồ sơ đời sống】 bên dưới):\n${fmtLifeDetails(a.lifeDetails)}\n`,
+    lifedetails_field: LIFE_DETAILS_FIELD_TMPL,
+    lifedetails_rule: `\n${RULE_LIFE_DETAILS}\n`,
     content: a.content,
     time_field: a.hasTimeTags ? TIME_FIELD_WITH_TAGS : TIME_FIELD_NO_TAGS,
     time_rule: a.hasTimeTags ? TIME_RULE_WITH_TAGS : TIME_RULE_NO_TAGS,
@@ -763,7 +1010,17 @@ export function buildSummaryPrompt(a: BuildArgs): string {
     // 供自定义模板单独取用的原始块
     vars_block: renderVarsState(a.varsState),
     varlog_block: [a.varsMeaning.trim(), a.varsRule.trim()].filter(Boolean).join('\n\n') || '(Không có)',
-  });
+  };
+  const prompt = fill(tpl, macros);
+  if (!custom) return prompt;
+  const supplements = [fill(PROTAGONIST_PROTOCOL_SUPPLEMENT, macros), RULE_ABSOLUTE_TIME_LANGUAGE, SCENE_FOCUS_PROTOCOL_SUPPLEMENT];
+  supplements.push(LIFE_DETAILS_PROTOCOL_SUPPLEMENT);
+  // {{time_rule}} 在无时间标签时本身已经带有完整时间协议;
+  // 只有自定义模板没有带入它时,才追加兼容协议,避免完整时间要求重复注入。
+  if (!a.hasTimeTags && !prompt.includes('【Định dạng mốc thời gian hoàn chỉnh (Hệ thống bắt buộc)】')) {
+    supplements.push(TIME_ANCHOR_PROTOCOL_SUPPLEMENT);
+  }
+  return `${prompt}\n\n${supplements.join('\n\n')}`;
 }
 
 /** 是否启用了自定义变量(有当前状态或说明)。 */
@@ -774,6 +1031,15 @@ function hasVars(a: BuildArgs): boolean {
 /** vars 字段的 JSON 模板片段(接在 plans 之后,故带前导逗号)。命令数组,见【自定义变量规则】。 */
 const VARS_FIELD_TMPL = `,
   "vars": [ { "op": "set|add|assign|remove", "path": "đường dẫn dấu chấm/ngoặc", "key": "dùng cho assign/remove (tùy chọn)", "value": "dùng cho set/assign (tùy chọn)", "delta": "số dùng cho add (tùy chọn)" } ]`;
+
+/** 生活小档案字段的 JSON 模板片段(接在 plans 之后,故带前导逗号)。 */
+const LIFE_DETAILS_FIELD_TMPL = `,
+  "lifeDetails": {
+    "add": [{ "text": "Một câu về sở thích/thói quen/tình trạng gần đây mà nhân vật chính đã nói rõ", "topics": ["Nhãn chủ đề, 1-3 cái"], "anchors": ["Từ khóa trong nguyên văn"], "until": "Thời điểm hết hạn trong truyện (sở thích dài hạn để trống, tùy chọn)" }],
+    "update": [{ "id": "d1", "text": "Nội dung mới sau khi đính chính (tùy chọn)", "topics": ["Nhãn mới (tùy chọn, ghi đè tổng thể)"], "anchors": ["Từ khóa mới (tùy chọn, ghi đè tổng thể)"], "until": "Thời hạn mới (tùy chọn; chuỗi rỗng = xóa)" }],
+    "archive": ["d2"],
+    "remove": ["d3"]
+  }`;
 
 /**
  * 批量摘要的参数。批量只产 summary + 起止时间,故不传物品/计划(避免多楼顺序错乱)——
@@ -817,12 +1083,14 @@ export function buildBatchThinking(floorCount: number): { checklist: string; pre
 }
 
 /**
- * 二次总结目标字数:参与内容总字数 × 系数,作为动态篇幅下限;再钳一个保底下限,
- * 避免输入很短时目标过小失去意义。系数与保底随字数档位切换(详细 ×0.5/保底800,精简 ×0.35/保底400)。
+ * 二次总结字数区间:详细为内容总字数的 40%–50%,精简为 30%–40%。
  */
-export function resummary2Target(contentLen: number): number {
+export function resummary2Targets(contentLen: number): { min: number; max: number } {
   const v = currentVerbosity();
-  return Math.max(v.resummary2Floor, Math.round(contentLen * v.resummary2Ratio));
+  return {
+    min: Math.round(contentLen * v.resummary2MinRatio),
+    max: Math.round(contentLen * v.resummary2MaxRatio),
+  };
 }
 
 /**
@@ -835,16 +1103,22 @@ export function buildResummaryPrompt(
   a: Pick<BuildArgs, 'user' | 'char' | 'content'> & { level: number },
 ): string {
   const isSecond = a.level >= 2;
-  const tpl = isSecond
-    ? apiSettings.prompts.resummary2.trim() || RESUMMARY2_PROMPT
-    : apiSettings.prompts.resummary.trim() || RESUMMARY_PROMPT;
-  return fill(tpl, {
+  const custom = isSecond
+    ? apiSettings.prompts.resummary2.trim()
+    : apiSettings.prompts.resummary.trim();
+  const tpl = custom || (isSecond ? RESUMMARY2_PROMPT : RESUMMARY_PROMPT);
+  const targets = isSecond ? resummary2Targets(a.content.length) : { min: 0, max: 0 };
+  const prompt = fill(tpl, {
     user: a.user || 'Nhân vật chính',
     char: a.char || 'Nhân vật',
     content: a.content,
     resummary_words: currentVerbosity().resummaryWords,
-    target: isSecond ? String(resummary2Target(a.content.length)) : '',
+    target_min: isSecond ? String(targets.min) : '',
+    target_max: isSecond ? String(targets.max) : '',
+    // 兼容保存过旧版 {{target}} 的自定义模板;旧语义对应目标/最高字数。
+    target: isSecond ? String(targets.max) : '',
   });
+  return custom ? `${prompt}\n\n${RULE_ABSOLUTE_TIME_LANGUAGE}` : prompt;
 }
 
 /**
@@ -892,15 +1166,29 @@ Trước khi xuất ra JSON cuối cùng, hãy hoàn thành phân tích bên tro
    - Thời gian, địa điểm có thay đổi gì so với [Trạng thái đã biết hiện tại] hay không? Địa điểm thay đổi → viết location, và đồng bộ cho locationPath (đường dẫn hoàn chỉnh của nút tương ứng trong cây [Địa điểm đã biết], nếu không khớp được chi tiết thì điền cấp trên khớp được).
    - Dùng 1-2 câu tóm tắt tầng này đã xảy ra chuyện gì.
 
-2. Kiểm kê vật phẩm (đối chiếu từng mục với [Vật phẩm hiện có])
-   - Tầng này có vật phẩm nào nhân vật chủ động thu được/tiêu hao/vứt bỏ, và đủ tiêu chuẩn ghi lại không? (items.add)
-   - Vật phẩm hiện có đã dùng hết/bị hỏng chưa? Chuẩn bị items.remove khi cần; tiêu hao một phần dùng items.update đổi số lượng.
-   - Kiểm kê vị trí (đối chiếu từng mục với vật phẩm hiện có, cả đồ mang theo và đồ gửi lại):
-     · Đồ mang theo: trong tầng này nhân vật có **đặt xuống/gửi lại/giấu** món đồ mang theo nào ở đâu không (về nhà đặt xuống, cất vào bảo khố, giấu vào hốc cây, nhét vào ngăn kéo...)? Có → items.update món đồ đó carried:false + location điền địa điểm đó (tái sử dụng [Địa điểm hiện tại] hoặc nguyên văn địa danh trong chính văn).
-     · Đồ gửi lại: vật phẩm hiện có [lưu: địa điểm nào đó], trong tầng này có bị **dời từ điểm A sang điểm B** không (vận chuyển, di dời, bị người khác mang đi nơi khác)? Có → items.update location món đồ đó thành địa điểm mới (carried vẫn false). Vật phẩm đổi chỗ mà không đổi location, hệ thống sẽ luôn tưởng nó ở chỗ cũ.
-     · Ngược lại: món đồ cất giữ ở đâu đó được **lấy lại mang theo** → update carried:true. Chỉ là người di chuyển, không tác động cụ thể đến vật phẩm, không đổi.
-   - Loại trừ: đồ dùng hàng ngày tạm thời, đạo cụ môi trường, trang phục, thức ăn nước uống thông thường (trang phục trên người nhân vật không đưa vào items; nếu là trang phục hiện tại của NPC nào đó đáng ghi lại, viết vào npcs.outfit của NPC đó).
-   - Tránh quyết toán lặp lại: xem trước [Biến động vật phẩm gần đây], phàm những việc thu được/tiêu hao đã có trong đó thì đã ghi sổ rồi, hiệp này không được viết lại; chỉ xử lý các biến động **mới phát sinh** trong chính văn hiệp này.
+1b. Kiểm kê hồ sơ nhân vật chính (đối chiếu 【Hồ sơ hiện tại của nhân vật chính】)
+   - Tầng này có tiết lộ rõ hoặc làm thay đổi giới tính, tuổi, thân phận, ngoại hình ổn định, trang phục hiện tại hay trạng thái cơ thể của {{user}} không?
+   - Tuổi: chính văn nêu rõ mới ghi giá trị nguyên văn (hồ sơ chưa có → bổ sung; đã có → chỉ động khi có đính chính rõ ràng) —— hệ thống tự suy ra theo mốc, đừng viết lại theo thời gian trôi qua.
+   - Chỉ ghi sự thật minh văn khách quan, không suy ra tính cách, sở thích, cảm xúc hay nội tâm từ lời nói việc làm; đừng chép cả persona vào.
+   - Khi cần xóa giá trị cũ như vết thương đã lành, trạng thái bất thường đã hết, thì trường tương ứng viết chuỗi rỗng; không có thay đổi thì không xuất ra protagonist.
+
+1c. Kiểm kê cục diện (đối chiếu 【Cục diện tương tác hiện tại】)
+   - Màn diễn/người có mặt/sức căng tương tác của tầng này có thay đổi thực chất không? Có → viết lại cả thẻ sceneFocus; không → bỏ qua.
+   - Màn diễn kết thúc hẳn (chương khép lại) → sceneFocus viết null; diễn tiến thông thường thì đừng động vào.
+
+1d. Kiểm kê chi tiết đời sống (đối chiếu 【Hồ sơ đời sống của nhân vật chính】)
+   - Tầng này nhân vật chính có nói rõ sở thích/thói quen/tình trạng cá nhân gần đây của mình không (kiêng ăn, sinh hoạt, việc đang bận)? Có và chưa từng ghi → lifeDetails.add (kèm chủ đề/từ khóa; sở thích dài hạn để trống until).
+   - Mục đã có bị chính văn bác bỏ rõ ràng/đã hết thời hạn → update/archive/remove (dùng số hiệu d). Chi tiết của NPC ghi vào npcs, không đưa vào đây.
+
+2. Kiểm kê vật phẩm (đối chiếu 【Vật phẩm hiện có】 từng món một)
+   - Tầng này có vật phẩm nào được nhân vật chủ động thu nhận/tiêu hao/vứt bỏ và phù hợp tiêu chuẩn ghi lại không? (items.add)
+   - Vật phẩm hiện có có bị dùng hết/hư hỏng không? Khi cần thì chuẩn bị items.remove; tiêu hao một phần thì dùng items.update sửa số lượng.
+   - Kiểm kê vị trí (rà từng món trong vật phẩm hiện có, cả đồ mang theo lẫn đồ gửi đều phải xem):
+     · Đồ mang theo: tầng này nhân vật có **đặt xuống/gửi/giấu** món đồ mang theo nào ở đâu đó không (về nhà đặt xuống, cất vào kho báu, giấu vào hốc cây, nhét vào ngăn kéo...)? Có → items.update món đó carried:false + location điền địa điểm đó (tái sử dụng 【Địa điểm hiện tại】 hoặc nguyên văn địa danh trong chính văn).
+     · Đồ gửi: các vật phẩm hiện đang 【Gửi tại: nơi nào đó】, tầng này có bị **dời từ A sang B** không (vận chuyển, chuyển dịch, bị người khác mang đi nơi khác)? Có → items.update món đó sửa location thành địa điểm mới (carried vẫn false). Vật phẩm đổi chỗ mà không sửa location, hệ thống sẽ luôn tưởng nó ở chỗ cũ.
+     · Chiều ngược lại: **lấy lại và mang theo** đồ gửi ở đâu đó → update carried:true. Chỉ người di chuyển, không động cụ thể đến vật phẩm thì không sửa.
+   - Loại trừ: đồ dùng tạm thời, đạo cụ môi trường, trang phục, đồ ăn thức uống thông thường (quần áo trên người nhân vật không vào items; của {{user}} thì ghi protagonist.outfit, của NPC thì ghi npcs.outfit tương ứng).
+   - Chống quyết toán lặp lại: trước hết xem 【Biến động vật phẩm gần đây】, mọi thu nhận/tiêu hao đã có trong đó đều đã ghi sổ, hiệp này không được viết lại; chỉ xử lý các biến động **mới xảy ra** trong chính văn hiệp này.
    - Không có biến động thì nói rõ "không có biến động vật phẩm", không xuất ra items.
 
 2b. Kiểm kê bối cảnh (đối chiếu cây [Địa điểm đã biết])
@@ -909,39 +1197,42 @@ Trước khi xuất ra JSON cuối cùng, hãy hoàn thành phân tích bên tro
    - Có phát hiện địa điểm **đã ghi lại** nào thực ra thuộc về một địa điểm khác (mở đầu chỉ ghi tầng trong, giờ đến tầng ngoài), hoặc giữa hai nơi cần chèn cấp trung gian? → Dùng reparent gắn nó vào cấp trên chính xác, đừng tạo mới cấp song song ở cao nhất.
    - Không có địa điểm mới/không có cập nhật/không cần gắn kết thì không xuất ra scenes.
 
-2c. Kiểm kê NPC (đối chiếu danh sách [NPC đã xuất hiện]) — Ngưỡng là để chặn người qua đường, không phải để bạn lười biếng
-   - Trước tiên điều chỉnh tâm thái: ngưỡng cực kỳ nghiêm ngặt chỉ dành cho "có cần tạo mới một nhân vật hay không", **tuyệt đối không đồng nghĩa với việc có thể làm ngơ trước những thay đổi của nhân vật đã tương tác**. Bỏ sót nhân vật thực sự có tương tác, đáng cập nhật mà không cập nhật, cùng với lạm dụng ghi người qua đường đều là sai. Hai phần dưới đây bắt buộc phải kiểm tra từng mục, đừng ngại phiền mà bỏ qua:
-   ┃【Nhân vật mới xuất hiện】 Tầng này có ai **có tương tác trực tiếp, cụ thể, có ý nghĩa cốt truyện với {{user}}** (đối thoại/xung đột/giao dịch/đồng hành/tình cảm), hoặc là nhân vật quan trọng được cốt truyện nhắc đến nhiều lần?
-     · Vượt qua ngưỡng này, và viết được thân phận (title) → **Bắt buộc** npcs.add, đừng lấy cớ "thà bỏ sót" để bỏ qua nhân vật thực sự đủ tiêu chuẩn (NPC cố định điền location tái sử dụng địa danh hiện tại, đồng hành đi theo điền follow:true; chính văn có viết trang phục/thương tích thì tiện tay ghi outfit/condition làm đường cơ sở).
-     · Loại trừ (ngay cả khi có tên): tiểu nhị, phu xe, người bán hàng rong, người qua đường, diễn viên quần chúng, người báo danh, nhân vật chức năng chỉ phục vụ một lần hoặc chỉ lộ diện một lần rồi biến mất — đây mới là những đối tượng ngưỡng cần chặn.
-     · Không viết được thân phận hoặc không chắc chắn → không ghi.
-   ┃【Thay đổi của nhân vật có trong danh sách】 Rà soát **từng người một** trong danh sách, phàm ai có thay đổi trong tầng này **bắt buộc** phải update — đây là bước dễ bị lười biếng bỏ sót nhất:
-     · Tầng tức thời (ngưỡng thấp, theo dõi sát): có người **đổi trang phục/thay áo/quần áo bị bẩn rách thấm máu** → update outfit; có người **bị thương/trúng độc/mệt mỏi/say rượu/khỏi bệnh** → update condition; có người **đổi địa điểm, gia nhập hoặc rời đội** → update location hoặc follow (follow:true đồng hành / follow:false + location rời đội ở lại). Ảnh chụp tức thời cần thay đổi thì phải đổi, đừng đóng băng ở thời điểm ghi lần đầu.
-     · Tầng hồ sơ (ngưỡng cao, ít thay đổi): chỉ khi thân phận/tính cách/**ngoại hình cố định** xảy ra thay đổi thực chất hoặc bổ sung lần đầu mới update, đối thoại thông thường không đổi. update là ghi đè tổng thể, phải viết nội dung hoàn chỉnh sau tích lũy, đừng làm mất ý chính cũ.
-     · Tái sử dụng tên đã có, đừng đổi cách gọi khác rồi ghi lại; nhân vật thực sự không có bất kỳ thay đổi nào → không xuất ra.
-   - Kiểm kê nhân vật chính: có nhân vật nào đã trở thành **nhân vật chính cốt lõi xuất hiện nhiều lần** chưa? → important:true (chỉ đánh dấu nhân vật chính thực sự, đừng đánh dấu bừa). Những người có dấu ★ trong danh sách, trọng tâm xác nhận xem outfit/location/condition của họ có cần làm mới không.
-   - Diễn biến khi vắng mặt (chỉ giới hạn ở nhân vật chính ★): nhân vật chính ★ nào đó trong danh sách xa cách nhân vật chính **vượt qua thời gian rõ rệt** (vài ngày/hành trình dài) rồi lại xuất hiện hoặc được nhắc đến? → Có thể suy diễn hợp lý và update outfit/location/condition của họ (xa nhau nhiều ngày phần lớn đã thay trang phục/đã di chuyển/vết thương đã thay đổi), tránh việc "trùng phùng vẫn mặc bộ đồ cũ". **Chỉ giới hạn ở ba trường này của nhân vật chính, không được lan sang chính văn/vật phẩm/nhân vật phụ.**
-   - Có NPC vĩnh viễn rời sân/tử vong mới remove; tạm thời chia tay không remove.
+2c. Kiểm kê NPC (đối chiếu danh sách 【NPC đã xuất hiện】) —— ngưỡng là để chặn người qua đường, không phải để bạn lười
+   - Trước hết chỉnh lại tâm thế: ngưỡng cực nghiêm chỉ nhắm vào việc "có nên tạo mới một nhân vật hay không", **tuyệt đối không đồng nghĩa với việc có thể làm ngơ các thay đổi của nhân vật đã tương tác**. Bỏ sót nhân vật thực sự đã tương tác, đáng cập nhật mà không cập nhật, cũng sai như ghi bừa người qua đường. Hai phần dưới đây bắt buộc phải làm từng mục, đừng ngại phiền mà bỏ qua:
+   ┃【Nhân vật mới xuất hiện】 Tầng này có ai **đã có tương tác trực tiếp, cụ thể, có ý nghĩa cốt truyện với {{user}}** (hội thoại qua lại/xung đột/giao dịch/đồng hành/tình cảm), hoặc là nhân vật quan trọng được cốt truyện nhắc đi nhắc lại không?
+     · Qua được ngưỡng này và viết được thân phận (title) → **bắt buộc** npcs.add, đừng lấy "thà ghi sót" làm cớ để bỏ qua cả những nhân vật thực sự đủ tiêu chuẩn (NPC cố định thì điền location tái sử dụng địa danh hiện tại, bạn đồng hành thì điền follow:true; chính văn có viết trang phục/thương bệnh của họ thì tiện tay ghi outfit/condition làm nền; chính văn nêu rõ tuổi thì ghi age theo giá trị nguyên văn, đưa ra được xưng hô thì điền relation "xưng hô, một câu thái độ").
+     · Loại trừ (dù có tên): tiểu nhị quán ăn, xà ích, người bán hàng rong, người qua đường, diễn viên quần chúng, người xướng tên, nhân vật chức năng chỉ phục vụ một lần hoặc chỉ xuất hiện một lần rồi biến mất —— đây mới là thứ mà ngưỡng cần chặn.
+     · Không viết được thân phận hoặc không chắc → không ghi.
+   ┃【Thay đổi của nhân vật đã trong danh sách】 Rà **từng người một** trong danh sách, ai có thay đổi ở tầng này thì **bắt buộc** update —— đây là bước dễ bị lười mà bỏ sót nhất:
+     · Lớp tức thời (ngưỡng thấp, cần bám sát): có ai **thay đồ/đổi trang phục/quần áo bị bẩn, rách, dính máu** → update outfit; có ai **bị thương/trúng độc/mệt mỏi/say rượu/lành vết thương** → update condition; có ai **đổi địa điểm, gia nhập hoặc rời đội** → update location hoặc follow (follow:true đi cùng / follow:false + location khi rời đội ở lại). Ảnh chụp tức thời cần đổi thì cứ đổi,
+     · Lớp hồ sơ (ngưỡng cao, ít động): chỉ update khi thân phận/tính cách/**ngoại hình cố định** có thay đổi thực chất hoặc bổ sung lần đầu, hội thoại thông thường thì không động. update là ghi đè tổng thể, phải viết nội dung hoàn chỉnh sau tích lũy, đừng làm mất ý cũ.
+     · 年龄:名册括注里**没有**年龄、而本楼正文明确提到 → update 补填原话值;已有年龄(带「记于X」)的一律别再写——系统按锚点自动推算,仅正文明确纠正/过生日才 update。
+     · 关系质变:某角色与主角的关系变了?先过证据关——只有**明确说出/双方明确约定/无歧义客观事件**(断绝、定情、结拜、成婚、相认)才 update relation;**吵架、冷战、赌气、亲密举动、送礼、短暂分离都不算质变**,relation 不动、事件写 summary。别把「吵了一架」写成「已决裂」,和好前也别写「已和好」。update 时称谓不动,只改态度半句。
+     · 复用既有名字,不要换个叫法重记一遍;确实无任何变化的角色 → 不输出。
+   - 主要角色盘点:有角色已成为**反复出场的核心主演**吗?→ important:true(只标真正主演,别滥标)。名册里 ★ 标记的,重点确认其 outfit/location/condition 是否要刷新。
+   - 离场演变(仅限★主要角色):名册里某★主要角色与主角已分开**明显跨越时间**(数日/长旅程)后又出现或被提及?→ 可合理推演并 update 其 outfit/location/condition(多日多半已换装/已移动/伤已变化),避免「重逢还穿老样子」。**仅限主要角色这三个字段,不可外溢到正文/物品/配角。**
+   - 有 NPC 永久退场/死亡才 remove;暂时分开不 remove。
 
-3. Thanh toán sổ huyền niệm (chia làm hai bước, kế hoạch trước, huyền niệm sau)
-   - Liệt kê tất cả các mục "kế hoạch" trong [Kế hoạch/huyền niệm chưa giải quyết], phán đoán từng mục: thời gian hiện tại đã vượt qua hạn chót chưa? Đã được thực hiện/hủy bỏ chưa? Mục nào cần giải quyết thì ghi lại số thứ tự, chuẩn bị plans.resolve và **đánh dấu outcome + một câu reason**.
-   - Liệt kê tất cả các mục "huyền niệm", phán đoán từng mục: đã được giải quyết/hé lộ/bác bỏ/hoàn toàn không thể xảy ra chưa? Chỉ khi hoàn toàn giải quyết mới resolve, tương tự kèm outcome + reason.
-   - ⚠️ Đừng đánh dấu sai cách kết thúc: một việc "**đưa ra rồi bị hóa giải ngay tại chỗ, đối phương nhượng bộ, thừa nhận nhầm lẫn, rút lại, bỏ qua**" → outcome là **cancelled (hủy bỏ/vô hiệu), không phải done**; reason viết rõ "cho nên không cần làm nữa", nếu không sau này sẽ tưởng vẫn phải làm mà nhắc đi nhắc lại. Thực sự làm xong/thực sự hé lộ mới là done.
-   - Kiểm tra hiệp này có tạo ra kế hoạch/huyền niệm mới không (plans.add), với mỗi ứng viên huyền niệm thực hiện ba câu hỏi:
-     ① Nó có phải là "treo lơ lửng chưa quyết" không? (chỉ là "biết được một sự thật" → không)
-     ② Xóa bỏ nó thì cốt truyện tương lai có hoàn toàn không đổi không? (không đổi → không)
-     ③ Có tồn tại câu trả lời tiếp theo được độc giả mong đợi không? (bản thân thông tin đã hoàn chỉnh → không)
-   - Cả ba câu hỏi đều trả lời "có" mới viết vào; bất kỳ câu nào trả lời "không" thì vứt bỏ.
-   - Với mỗi ứng viên "kế hoạch", thực hiện thêm phán đoán tính chân thực của ý định: người nói thành tâm muốn làm, hay chỉ là đối phó/khách sáo/nói cho vui ("lần sau hãy nói", "hôm khác nhất định", "rảnh cùng đi"...)? Đối phó hoặc không chắc chắn → vứt bỏ, chỉ giữ lại những lời hứa/hẹn ước thành tâm coi là thật.
-   - Trước khi viết mục mới, hãy so sánh với sổ huyền niệm hiện có, tránh lặp lại.
+3. 悬念簿清算(分两步,先计划后悬念)
+   - 列出【未了结的计划/悬念】里所有"Kế hoạch"条目,逐条判断:当前时间是否已越过截止?是否被执行/取消?需了结的记下其编号,准备 plans.resolve 并**标好 outcome + 一句 reason**。
+   - 列出所有"Huyền niệm"条目,逐条判断:是否已被解决/揭露/推翻/彻底不可能?只有完全解决才 resolve,同样带 outcome + reason。
+   - ⚠️了结方式别标错:一件事「**被提出后又当场被化解、对方退让、承认搞错、撤回、不了了之**」→ outcome 是 **cancelled(取消/作废),不是 done**;reason 写清「所以不用做了」,否则后续会以为还要做而反复提。真去做成/真揭晓才是 done。
+   - 检查本回合是否产生 plans.add。候选"Kế hoạch"先判断是否跨场景,再判断行动主体是否真心决定/承诺要做;敷衍、客套、口嗨或拿不准 → 丢弃。
+   - 候选"Huyền niệm"必须先归类,且只能命中一种:
+     A. 待揭晓事实:正文明确留下未知答案,并有具体异常/线索/隐瞒/冲突证据;
+     B. 已启动外部事件:外部进程已实际开始并朝具体结果推进,后续只待客观结果。
+   - 若只是已知设定、能力代价、伤势/诅咒/灵魂绑定、无法下手、人物两难、身份职责冲突、关系张力、存在弱点或潜在危险 → 它是状态/信息,只进 summary 或对应字段,不写 suspense。
+   - 禁止用"会不会……""将如何收场""可能造成什么后果"把状态强行改写成问题。预想其未来核销句:能写"答案揭晓为……"或"已启动事件结果为……"才保留;只能写"状态后来改变了"则丢弃。
+   - 查重:将每条候选归一为【未知答案】或【待决外部事件】,逐条对照未了结和近期已了结条目。答案相同/同一事件 → 不 add;新线索、阶段进展、规则细节、人物反应只写 summary。根源相同但答案确实不同、可独立揭晓时才允许分开。
+   - 最后确认 suspense.content 只含【已知关键事实 + 精确未决点】或【已启动事件 + 待定结果】,没有"潜在威胁、埋下隐患、矛盾持续"等剧情评论。
 
 4. Xác nhận vị trí dừng bút của summary
    - [Hội thoại hiệp này] dừng lại ở hành động/đối thoại nào? Dùng một câu tóm tắt điều cuối cùng đã xảy ra.
    - Câu cuối cùng của summary mà tôi chuẩn bị viết có vượt quá phạm vi câu cuối cùng của nguyên văn không? Nếu vượt quá, cắt bỏ.
 
-5. Tự kiểm tra định dạng
-   - Nếu [Quy tắc thời gian] yêu cầu bổ sung timeStart/timeEnd: đã cho thời gian cụ thể, định vị được chưa (không phải "không rõ/không lâu sau/ngày nào đó")? Nếu chính văn đã kèm thẻ thời gian thì bỏ qua, không cần xuất ra trường thời gian.
-   - Chỉ xuất ra một đối tượng JSON, không có khung markdown, không giải thích.
+5. 格式自检
+   - 若【时间规则】要求补 timeStart/timeEnd:是否都给了具体、可定位的完整时间(非"không rõ/không lâu sau/ngày nào đó")?现代/数字日期的两端是否都保留了完整年份?若正文已带时间标签则跳过,不必输出时间字段。
+   - 只输出一个 JSON 对象,无 markdown 围栏、无解释。
 
 Sau khi kết thúc suy nghĩ trực tiếp xuất ra JSON, không chèn bất kỳ giải thích nào giữa thẻ <thinking> và JSON.`;
 
@@ -950,8 +1241,8 @@ Sau khi kết thúc suy nghĩ trực tiếp xuất ra JSON, không chèn bất k
  * 照搬 Horae 的 prefill 技巧,内容适配 JSON 输出约定。
  */
 export const THINKING_PREFILL = `<thinking>
-Đã nhận, tôi sẽ rà soát từng mục theo điểm kiểm tra trước, sau đó chỉ xuất ra một đối tượng JSON (các trường summary/time/location/items/scenes/npcs/plans),
-không xuất ra khung markdown, không chèn giải thích giữa phần suy nghĩ và JSON.
+Đã nhận, tôi sẽ rà soát từng mục theo các điểm kiểm tra, sau đó chỉ xuất ra một đối tượng JSON (các trường summary/time/location/sceneFocus/protagonist/items/scenes/npcs/plans),
+không xuất khung mã markdown, không chèn giải thích giữa phần suy nghĩ và JSON.
 
 1. Sự kiện cốt lõi của tầng này:`;
 

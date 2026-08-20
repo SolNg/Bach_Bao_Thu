@@ -26,6 +26,7 @@ import { computeMigrationPlan, runHoraeMigration, type MigrationPlan } from '@/m
 import { ui, THEMES, ORB_SHAPES, type NavPosition } from '@/state/ui';
 import { uploadOrbImage } from '@/st/upload';
 import { toast } from '@/st/toast';
+import { versionedAssetUrl } from '@/version';
 import { computed, nextTick, onMounted, ref } from 'vue';
 
 const navOptions: { value: NavPosition; label: string }[] = [
@@ -116,6 +117,10 @@ function closeChannel() {
 function confirmChannel() {
   const draft = editingChannel.value;
   if (draft) {
+    draft.timeoutSec =
+      Number.isFinite(draft.timeoutSec) && draft.timeoutSec > 0
+        ? Math.floor(draft.timeoutSec)
+        : 180;
     const list = channelsOf(editingScope.value);
     if (editingId.value) {
       const idx = list.findIndex(c => c.id === editingId.value);
@@ -237,7 +242,7 @@ const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'resummary2',
     label: 'Lời nhắc tổng kết cấp hai',
-    hint: 'Nén nhiều tổng kết lên thêm một tầng (L1+ → tầng cao hơn). Số chữ mục tiêu nới lỏng linh hoạt theo quy mô đầu vào ({{target}}), giảm thiểu mất mát thông tin.',
+    hint: 'Nén nhiều tổng kết thêm một tầng (L1+ → tầng cao hơn). Khoảng số chữ động: chi tiết là 40%–50% đầu vào, ngắn gọn là 30%–40%.',
     builtin: RESUMMARY2_PROMPT,
     macros: RESUMMARY2_MACROS,
   },
@@ -322,7 +327,7 @@ async function pullVecModels(role: VectorRole) {
   vecLoadingModels.value[role] = true;
   vecModelMsg.value[role] = '';
   try {
-    const list = await fetchModels({ url: ep.url, key: ep.key });
+    const list = await fetchModels({ url: ep.url, key: ep.key, timeoutSec: ep.timeoutSec });
     vecModels.value[role] = list;
     if (list.length && !apiSettings.vector[role].model) apiSettings.vector[role].model = list[0];
     if (!list.length) vecModelMsg.value[role] = 'Không trả về mô hình nào';
@@ -393,8 +398,12 @@ async function doRebuildIndex() {
   vecIndexMsg.value = '';
   resetVectorStoreProbe(); // 重测后端,确保索引落到当前真实可用的 store
   try {
-    const n = await syncVectorIndex();
-    vecIndexMsg.value = n > 0 ? `Đã tạo chỉ mục cho ${n} tóm tắt mới.` : 'Không có chỉ mục nào cần thêm mới (đã là mới nhất).';
+    const result = await syncVectorIndex();
+    const parts = [
+      result.embedded > 0 ? `tạo lại ${result.embedded} vectơ` : '',
+      result.payloadUpdated > 0 ? `cập nhật ${result.payloadUpdated} toàn văn/thời gian` : '',
+    ].filter(Boolean);
+    vecIndexMsg.value = parts.length ? `Đã ${parts.join(', ')}.` : 'Không có chỉ mục nào cần cập nhật (đã là mới nhất).';
   } catch (e) {
     vecIndexMsg.value = `Tạo chỉ mục thất bại:${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -640,6 +649,47 @@ const recallStatusKind = computed<'ok' | 'warn' | 'fail' | 'pending'>(() => {
 // 分数(0~1)→ 进度条宽度百分比;负分(如未知)按 0 处理
 function scorePct(score: number): number {
   return Math.max(0, Math.min(1, score)) * 100;
+}
+
+/* —— 获取数据:宏速查 + 公共接口文档导出 —— */
+const DATA_MACROS = [
+  {
+    token: '{{bbsInjectedHistory}}',
+    title: 'Lịch sử tiêm thông thường',
+    desc: 'Giống với cách tiêm thông thường của Bách Bảo Thư, tự động bỏ qua các tóm tắt vẫn gửi toàn văn trong cửa sổ trượt.',
+  },
+  {
+    token: '{{bbsHistory}}',
+    title: 'Toàn bộ lịch sử đã nén',
+    desc: 'Trả về toàn bộ tóm tắt và tổng kết hợp lệ của cuộc trò chuyện hiện tại, bao gồm cả các tầng đã có tóm tắt trong cửa sổ trượt.',
+  },
+  {
+    token: '{{bbsVars}}',
+    title: 'Toàn bộ biến số',
+    desc: 'Trả về JSON rút gọn của cây biến số tùy chỉnh hiện tại.',
+  },
+  {
+    token: '{{bbsVar::đường_dẫn}}',
+    title: 'Một biến số',
+    desc: 'Đọc biến số theo đường dẫn, ví dụ {{bbsVar::QuanHe.Alice.ThienCam}}. Cần bộ máy macro phiên bản mới.',
+  },
+] as const;
+
+async function copyDataMacro(token: string) {
+  try {
+    await navigator.clipboard.writeText(token);
+    toast(`Đã sao chép ${token}`, 'success');
+  } catch {
+    toast('Sao chép thất bại, vui lòng tự chọn văn bản macro', 'error');
+  }
+}
+
+function exportPublicApiDocument() {
+  const anchor = document.createElement('a');
+  anchor.href = versionedAssetUrl('../PUBLIC_API.md', import.meta.url);
+  anchor.download = 'ST-BaiBai-Book-PUBLIC_API.md';
+  anchor.click();
+  toast('Đã xuất tài liệu giao diện công khai', 'success');
 }
 </script>
 
@@ -888,10 +938,20 @@ function scorePct(score: number): number {
         </label>
         <p class="bbs-field-hint">Mỗi lần tổng kết ngần này tóm tắt, không tính tầng user, 0 là tắt tự động tổng kết.</p>
         <label class="bbs-num-row">
+          <span class="bbs-field-label">总结时保留摘要数</span>
+          <input v-model.number="apiSettings.leafKeepRecent" class="bbs-input bbs-num" type="number" min="0" />
+        </label>
+        <p class="bbs-field-hint">总结时在末尾保留这么多条摘要不压缩,让隐藏区始终留一截细节、避免总结后信息断崖。例:每次总结 12、这里填 3,则攒够 15 条才总结,压最旧 12 条,留最新 3 条摘要。0 为攒够即全压(旧行为),默认 3。</p>
+        <label class="bbs-num-row">
           <span class="bbs-field-label">Tổng kết cấp hai</span>
           <input v-model.number="apiSettings.resummaryThreshold" class="bbs-input bbs-num" type="number" min="0" />
         </label>
-        <p class="bbs-field-hint">Khi đạt ngần này tổng kết sẽ tiến hành tổng kết cấp hai, 0 là tắt tổng kết cấp hai.</p>
+        <p class="bbs-field-hint">L1 总结达到多少条后压成一条 L2,0 为关闭。默认 7。</p>
+        <label class="bbs-num-row">
+          <span class="bbs-field-label">高层总结</span>
+          <input v-model.number="apiSettings.higherResummaryThreshold" class="bbs-input bbs-num" type="number" min="0" />
+        </label>
+        <p class="bbs-field-hint">L2 及以上总结达到多少条后再压一层。高层正文更长,建议使用较小阈值；0 为关闭,默认 3。</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Đính kèm kế hoạch gần đây đã hoàn thành</span>
           <input v-model.number="apiSettings.recentResolvedPlansCount" class="bbs-input bbs-num" type="number" min="0" />
@@ -914,7 +974,56 @@ function scorePct(score: number): number {
         <p class="bbs-field-hint">Khi số chữ chưa đạt giới hạn, đạt số tầng này cũng chia lô, làm phương án dự phòng. Mặc định 10.</p>
       </Collapsible>
 
-      <!-- Loại trừ nhân vật -->
+      <!-- 注入设置 -->
+      <Collapsible title="注入设置" :open="false">
+        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关<strong>只影响主模型看到的内容</strong>:副 API 摘要始终能看到全量状态、照常记录,关闭某项不会导致重复记录。时间/地点、计划/悬念与自定义变量保持常驻,不在此处开关。</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">仅注入剧情摘要</span>
+          <input v-model="apiSettings.summaryOnlyMode" type="checkbox" class="bbs-checkbox" />
+        </label>
+        <p class="bbs-field-hint">兼容角色卡自带的变量系统。开启后仍会分析、保存并在柏宝书内展示物品、角色、场景、计划和变量,但不再把当前状态注入主模型(下方各块开关也随之不生效),也不再向后续楼层正文写入物品/变量变动旁注。已有楼层中的旁注不会主动清理;场景页的「前往」功能不受影响。</p>
+
+        <hr class="bbs-rule" />
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">眼下局势</span>
+          <input v-model="apiSettings.injection.sceneFocus" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+        </label>
+        <p class="bbs-field-hint">当前互动局势卡:局面、在场人、当前焦点、互动张力与即将发生之事,衔接当下场面。</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">生活档案</span>
+          <input v-model="apiSettings.injection.lifeDetails" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+        </label>
+        <p class="bbs-field-hint">主角生活细节的注入开关。记录始终开启(AI 照常积累档案,可在角色页管理);关闭后只是不再发给主模型,重开即可恢复注入。</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">主角信息</span>
+          <input v-model="apiSettings.injection.protagonist" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+        </label>
+        <p class="bbs-field-hint">主角当前状态:性别、年龄、身份、外貌、着装、状态。自包含,不依赖场景信息。</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">场景信息</span>
+          <input v-model="apiSettings.injection.scenes" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+        </label>
+        <p class="bbs-field-hint">当前地点与祖先链(详细)+ 其他已知地点(仅名称)。<strong>NPC 名册与物品信息的在场/可达判定都依赖场景树,关闭此项后这两项也随之不注入。</strong></p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">NPC 名册</span>
+          <input v-model="apiSettings.injection.npcs" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
+        </label>
+        <p class="bbs-field-hint">在场角色全量、同区域从简、不在场仅名与身份;依赖场景信息。</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">物品信息</span>
+          <input v-model="apiSettings.injection.items" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
+        </label>
+        <p class="bbs-field-hint">随身/可达物品发全量,他处寄存仅名与数量;依赖场景信息。</p>
+      </Collapsible>
+
+      <!-- 排除角色 -->
       <Collapsible title="Loại trừ nhân vật" :open="false">
         <p class="bbs-field-hint">Trong cuộc trò chuyện có tên nhân vật được chọn (bao gồm thẻ trùng tên), toàn bộ tính năng của Bách Bảo Thư sẽ không kích hoạt —— không tóm tắt, không ẩn, không chèn, không chặn. Thích hợp cho các thẻ công cụ, không cần ghi nhớ.</p>
         <div class="bbs-channel-bar">
@@ -948,9 +1057,7 @@ function scorePct(score: number): number {
           <input v-model="apiSettings.renderWorldInfoTemplates" type="checkbox" class="bbs-checkbox" />
         </label>
         <p class="bbs-field-hint">
-          Khi bật, trước khi đọc bài Thế giới thư hệ thống sẽ mở rộng <code v-pre>{{macro}}</code> và thực thi EJS (<code>&lt;% %&gt;</code>) của plugin <strong>ST-Prompt-Template</strong>, giúp các mục động (như tự đổi thái độ theo độ hảo cảm) nhận được <strong>văn bản thành phẩm sau khi thực thi</strong> thay vì nguyên văn code. Khi chưa cài plugin ST-Prompt-Template sẽ chỉ mở rộng macro.
-          <br />
-          ⚠️ Nếu lệnh EJS trong Thế giới thư có chứa thao tác <strong>ghi/thay đổi biến</strong> (như <code>setvar</code>), mỗi lần tóm tắt sẽ chạy lệnh thêm một lần và có thể làm sai lệch biến số. Hãy tắt mục này nếu bộ sách của bạn gặp trường hợp đó.
+          开启后会兼容提示词模板（ejs）的世界书条目
         </p>
 
         <!-- 整本排除:复刻Loại trừ nhân vật的搜索+勾选弹窗 -->
@@ -1155,7 +1262,8 @@ function scorePct(score: number): number {
           </label>
           <p v-if="vecModelMsg[role.key]" class="bbs-field-hint">{{ vecModelMsg[role.key] }}</p>
 
-          <!-- 超时/重试:各Nhân vật独立(Mặc định embedding 10s / rerank 20s / query 90s),不随地址复用回落。 -->
+          <!-- 超时/重试(+ Query 重写的最大 token):各角色独立(默认 embedding 10s / rerank 20s / query 90s),不随地址复用回落。
+               grid auto-fit:空间够就一行排开,不够自动换行。 -->
           <div class="bbs-vec-io">
             <label class="bbs-vec-io-item">
               <span class="bbs-modal-label">Thời gian chờ (giây)</span>
@@ -1177,7 +1285,33 @@ function scorePct(score: number): number {
                 :disabled="!apiSettings.vector.enabled"
               />
             </label>
+            <label v-if="role.key === 'queryRewrite'" class="bbs-vec-io-item">
+              <span class="bbs-modal-label">最大输出 token</span>
+              <input
+                v-model.number="apiSettings.vector.queryRewriteMaxTokens"
+                class="bbs-input bbs-num-sm"
+                type="number"
+                min="256"
+                :disabled="!apiSettings.vector.enabled"
+              />
+            </label>
           </div>
+
+          <!-- 破限:仅 Query 重写(三角色里只有它生成文本)。 -->
+          <template v-if="role.key === 'queryRewrite'">
+            <label class="bbs-switch-row">
+              <span class="bbs-field-label">启用破限</span>
+              <input
+                v-model="apiSettings.vector.queryRewriteJailbreak"
+                type="checkbox"
+                class="bbs-checkbox"
+                :disabled="!apiSettings.vector.enabled"
+              />
+            </label>
+            <p class="bbs-field-hint">
+              使用 Gemini 等模型作为重写模型时,开启这个选项,并把最大 Token 改为 65535。
+            </p>
+          </template>
           </div>
             </div>
           </div>
@@ -1197,6 +1331,19 @@ function scorePct(score: number): number {
               <strong>Viết lại truy vấn là bước bắt buộc của triệu hồi, cần cấu hình mô hình 'Viết lại truy vấn'; nếu không cấu hình hoặc viết lại thất bại thì lượt này không triệu hồi.</strong>
               Mỗi hiệp sẽ thêm một lần gọi mô hình nhỏ (tăng nhẹ độ trễ).
             </p>
+
+          <label class="bbs-num-row">
+            <span class="bbs-field-label">召回注入深度</span>
+            <input
+              v-model.number="apiSettings.vector.recall.injectionDepth"
+              class="bbs-input bbs-num"
+              type="number"
+              min="0"
+              step="1"
+              :disabled="!apiSettings.vector.enabled"
+            />
+          </label>
+          <p class="bbs-field-hint">召回内容注入到聊天中的深度。0 = D0,最贴近最新用户输入;数字越大越靠前。</p>
 
           <label class="bbs-num-row">
             <span class="bbs-field-label">Số ứng viên Rerank</span>
@@ -1430,6 +1577,45 @@ function scorePct(score: number): number {
         </button>
         <p v-if="migrateMsg" class="bbs-field-hint">{{ migrateMsg }}</p>
       </Collapsible>
+
+      <!-- 获取数据 -->
+      <Collapsible title="获取数据" :open="false">
+        <p class="bbs-field-hint bbs-data-intro">
+          宏可用于提示词、变量说明和支持 ST 宏的其他位置。完整接口、命令和返回结构可导出为插件作者文档。
+        </p>
+
+        <div class="bbs-data-macros">
+          <div v-for="macro in DATA_MACROS" :key="macro.token" class="bbs-data-macro">
+            <div class="bbs-data-macro-main">
+              <div class="bbs-data-macro-head">
+                <span class="bbs-data-macro-title">{{ macro.title }}</span>
+                <code class="bbs-data-token">{{ macro.token }}</code>
+              </div>
+              <p class="bbs-data-desc">{{ macro.desc }}</p>
+            </div>
+            <button
+              class="bbs-icon-mini bbs-data-copy"
+              type="button"
+              :title="`复制 ${macro.token}`"
+              :aria-label="`复制 ${macro.token}`"
+              @click="copyDataMacro(macro.token)"
+            >
+              <Icon name="copy" />
+            </button>
+          </div>
+        </div>
+
+        <div class="bbs-data-export">
+          <div class="bbs-data-export-text">
+            <span class="bbs-field-label">公共接口文档</span>
+            <p class="bbs-data-desc">下载 PUBLIC_API.md,包含 JavaScript API、斜杠命令、宏、返回结构与使用示例。</p>
+          </div>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="exportPublicApiDocument">
+            <Icon name="download" />
+            导出文档
+          </button>
+        </div>
+      </Collapsible>
     </div>
 
     <!-- Tạo đối thoại mới kèm dữ liệu / Horae 迁移 的确认弹窗 -->
@@ -1533,6 +1719,10 @@ function scorePct(score: number): number {
           <label class="bbs-mini-field">
             <span>Token tối đa</span>
             <input v-model.number="editingChannel.maxTokens" class="bbs-input" type="number" step="256" min="256" />
+          </label>
+          <label class="bbs-mini-field">
+            <span>超时(秒)</span>
+            <input v-model.number="editingChannel.timeoutSec" class="bbs-input" type="number" step="10" min="1" />
           </label>
         </div>
         <label class="bbs-switch-row">
@@ -1833,6 +2023,63 @@ function scorePct(score: number): number {
   line-height: 1.6;
 }
 
+/* 获取数据:宏速查列表 + 文档导出 */
+.bbs-data-intro {
+  margin-bottom: 10px;
+}
+.bbs-data-macros {
+  border-top: 1px solid var(--bbs-line);
+}
+.bbs-data-macro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--bbs-line);
+}
+.bbs-data-macro-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bbs-data-macro-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bbs-data-macro-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bbs-ink);
+}
+.bbs-data-token {
+  max-width: 100%;
+  color: var(--bbs-accent);
+  font-family: var(--bbs-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.bbs-data-desc {
+  margin: 4px 0 0;
+  color: var(--bbs-ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.bbs-data-copy {
+  flex: 0 0 auto;
+}
+.bbs-data-export {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 16px;
+}
+.bbs-data-export-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .bbs-segmented {
   display: inline-flex;
   gap: 4px;
@@ -2129,6 +2376,7 @@ function scorePct(score: number): number {
 }
 .bbs-mini-field {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2173,8 +2421,11 @@ function scorePct(score: number): number {
 }
 /* 向量端点的超时/重试:两个短输入并排,label 在上、窄框在下,与上方Mô hình行留出呼吸间距 */
 .bbs-vec-io {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  /* 列宽贴合内容(而非 1fr 等分撑满),三个框紧凑靠左;auto-fit 保证空间不够时自动折行。
+     用 1fr 会把每个 item 拉满整行,item 内的 label 随之被 stretch 撑宽,看着间距很大。 */
+  grid-template-columns: repeat(auto-fit, minmax(72px, max-content));
+  gap: 14px;
   margin-top: 12px;
 }
 .bbs-vec-io-item {
@@ -2184,7 +2435,11 @@ function scorePct(score: number): number {
 }
 .bbs-num-sm {
   width: 72px;
-  text-align: right;
+  text-align: left;
+}
+/* 破限开关紧跟在超时/token 那栏之后:多留一点上间距,与上一栏拉开(只命中此处,不动通用 switch-row) */
+.bbs-vec-io + .bbs-switch-row {
+  margin-top: 6px;
 }
 /* 短选项下拉(如Khung số chữ):贴合文字的窄宽,和右侧数字框对齐,不再撑满半行 */
 .bbs-select-narrow {
@@ -2865,6 +3120,14 @@ function scorePct(score: number): number {
   }
   .bbs-btn-label-short {
     display: inline;
+  }
+  .bbs-data-export {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .bbs-data-export .bbs-btn {
+    justify-content: center;
+    width: 100%;
   }
 }
 </style>

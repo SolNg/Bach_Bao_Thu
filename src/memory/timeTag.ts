@@ -11,6 +11,7 @@
 
 import { apiSettings } from '@/api/settings';
 import { getContext, type STMessage } from '@/st/context';
+import { stripBaiBaiImageTags } from './imageTag';
 import type { LeafExtra } from './types';
 
 /** 标签固定标识(解析正则与隐藏正则都依赖它) */
@@ -21,13 +22,25 @@ export const ITEMS_TAG = 'bbs_items';
 /** 变量变动旁注标签:与 bbs_items 同机制,写本楼自定义变量净变动,供主模型看到「已改过」防重复改 */
 export const VARS_TAG = 'bbs_vars';
 
+/**
+ * 所有「时间锚点生产提示词」共用的完整格式协议。
+ * 数字日期缺年份时虽能勉强解析月日,但跨年相对时间与周几都不可靠,故从源头禁止省略。
+ */
+export const RULE_COMPLETE_TIME_ANCHOR = `【Định dạng mốc thời gian hoàn chỉnh (Hệ thống bắt buộc)】
+- Với đề tài hiện đại, dương lịch hoặc các đề tài dùng ngày tháng dạng số, mỗi thời điểm đều phải viết theo định dạng "YYYY/M/D HH:mm" có đầy đủ năm (như 1988/9/29 21:30), không được lược bỏ năm.
+- Nghiêm cấm chỉ viết các dạng rút gọn thiếu năm hoặc thiếu ngày như "9/29 21:30", "ngày 29 tháng 9 21:30", "21:30", "cùng ngày 21:30".
+- Thời gian bắt đầu và thời gian kết thúc đều phải lặp lại đầy đủ ngày và năm; ngay cả khi cùng năm, cùng tháng, cùng ngày, cũng không được lược bỏ ở bất kỳ đầu nào.
+- Khi mốc thời gian đã có chứa năm hoặc niên hiệu, các mốc sau phải kế thừa nguyên trạng và giữ lại năm hoặc niên hiệu đó, không được tự viết tắt hay làm mất.
+- Khi mở đầu câu chuyện chưa có bất kỳ mốc thời gian nào, phải thiết lập một lần thời gian bắt đầu có đầy đủ năm, sau đó dùng liên tục.
+- Đề tài cổ trang, kỳ ảo và các đề tài không dùng dương lịch không bắt buộc dùng số dương lịch, nhưng mỗi thời điểm đều phải giữ đầy đủ niên hiệu và năm (như "Khánh Lịch năm thứ tư tiết mộ xuân·giờ Thìn ba khắc"), không được chỉ viết tháng, ngày, mùa hay giờ thần.`;
+
 /** 注入主对话的固定提示词默认值(可在设置里覆盖)。 */
 export const TIME_TAG_PROMPT = `【Yêu cầu mốc thời gian (Hệ thống bắt buộc)】
 Ở phần đầu tiên và cuối cùng trong mỗi lần xuất văn bản cốt truyện, hãy đặt một nhãn thời gian, chỉ rõ thời điểm bắt đầu và kết thúc của đoạn cốt truyện này:
 
-<${START_TAG}>Thời gian trong truyện lúc bắt đầu đoạn này</${START_TAG}>
+<${START_TAG}>1988/9/29 21:30</${START_TAG}>
 (Nội dung câu chuyện...)
-<${END_TAG}>Thời gian trong truyện lúc kết thúc đoạn này</${END_TAG}>
+<${END_TAG}>1988/9/29 21:45</${END_TAG}>
 
 Quy tắc:
 - Thời gian phải cụ thể, định vị rõ ràng, phong cách nhất quán với thế giới quan cốt truyện: hiện đại dùng ngày giờ số (ví dụ 1988/9/29 21:30); cổ trang/kỳ ảo dùng niên hiệu và giờ thần tương ứng (ví dụ Khánh Lịch năm thứ tư·tiết mộ xuân·giờ Thìn ba khắc). Trọng tâm là 'định vị được một thời điểm cụ thể', không bắt buộc số Ả Rập.
@@ -35,11 +48,17 @@ Quy tắc:
 - Lấy thời gian kết thúc của đoạn trước làm mốc chuẩn, kết hợp diễn biến cốt truyện hợp lý để thúc đẩy thời gian (trò chuyện khoảng vài phút, ăn uống khoảng một giờ, qua đêm sang ngày hôm sau...).
 - Nếu đây là mở đầu câu chuyện, trước đó chưa có thời gian đã biết nào, hãy tự thiết lập một thời điểm bắt đầu cụ thể phù hợp với thế giới quan này, sau đó lấy đó làm chuẩn để thúc đẩy —— đây là thiết lập hợp lý cần thiết để hệ thống ký ức tạo mốc thời gian, không coi là bịa đặt; tuyệt đối không dùng các từ tạm như "một ngày nọ" để làm cho có.
 - Mỗi nhãn chỉ xuất hiện đúng một lần, nằm ngay sát đầu và cuối văn bản cốt truyện; bên trong nhãn chỉ ghi thời gian, đừng viết bất cứ gì khác.
-- Hai nhãn này là mốc định vị để hệ thống ký ức đọc, vui lòng bắt buộc phải xuất ra mỗi lần.`;
+- Hai nhãn này là mốc định vị để hệ thống ký ức đọc, vui lòng bắt buộc phải xuất ra mỗi lần.
+
+${RULE_COMPLETE_TIME_ANCHOR}
+
+【Định dạng KHÔNG cần xuất ra】
+Trạng thái hiện tại trong bản tin mật là nội dung mà plugin ký ức cung cấp để bạn nắm bắt tình tiết trước đó, chứ không phải định dạng yêu cầu bạn xuất ra ở cuối chính văn; trong mọi trường hợp đừng xuất bản tin mật ở cuối chính văn`;
 
 /** 当前生效的固定提示词(用户自定义优先,空则用内置默认)。 */
 export function timeTagPrompt(): string {
-  return apiSettings.prompts.timeTag.trim() || TIME_TAG_PROMPT;
+  const custom = apiSettings.prompts.timeTag.trim();
+  return custom || TIME_TAG_PROMPT;
 }
 
 // 解析用正则:容忍标签名大小写与首尾空白;非贪婪取内部文本。
@@ -71,6 +90,7 @@ export function latestStoryTime(chat: STMessage[] | null): string {
   if (!chat) return '';
   for (let i = chat.length - 1; i >= 0; i--) {
     const m = chat[i];
+    if (m?.extra?.bbs_omit) continue;
     if (typeof m?.mes !== 'string' || !m.mes) continue;
     // ① 正文标签优先
     const { start, end } = parseTimeRange(clampToTimeTags(m.mes));
@@ -125,6 +145,7 @@ function stripCustomTags(s: string): string {
  *  ② 裁剪到时间标签区间:取「最后一个 <bbs_start>」+「第一个 </bbs_end>」之间(标签保留)——
  *     思维链/状态栏可能混入同名标签,开始标签取末次、结束标签取首次,精准框出真正的正文段;
  *     仅在对应标签存在时才裁剪,缺标签的一侧保持原样(两侧都没有则不裁,覆盖「旧聊天无标签」场景)。
+ *     `<content>` 等其它容器标签不参与边界判断,避免时间标签位于容器外时被提前截掉。
  *  ③ 规范空白。
  *
  * 注:历史上这里之后还跟一道 stripHtml 做「删所有标签留内容」,反而把自定义标签删没、令整块清洗失效;
@@ -272,25 +293,13 @@ function readManagedTagText(mes: string, tag: string): string | null {
   return block ? s.slice(start + block.innerStart, start + block.innerEnd).trim() : null;
 }
 
-function cropToContentBlock(s: string): string {
-  const openRe = /<content\b[^>]*>/gi;
-  let lastOpen: { start: number; end: number } | null = null;
-  for (let m = openRe.exec(s); m; m = openRe.exec(s)) {
-    lastOpen = { start: m.index, end: m.index + m[0].length };
-  }
-  if (!lastOpen) return s;
-  const rest = s.slice(lastOpen.end);
-  const close = rest.match(/<\/content>/i);
-  return close && close.index !== undefined ? rest.slice(0, close.index) : rest;
-}
-
 export function clampToTimeTags(mes: string): string {
   let s = String(mes ?? '')
     .replace(RE_THINK_BLOCK, '') // 思维链
     .replace(/<!--[\s\S]+?-->/g, '') // HTML 注释
     .replace(/<horae[\s\S]*?>[\s\S]*?<\/horae[\s\S]*?>/gi, ''); // 旧 horae 格式
+  s = stripBaiBaiImageTags(s); // 柏宝绘标签(含跨行提示词);独占行时恢复插入前换行
   s = stripCustomTags(s); // 用户自定义标签
-  s = cropToContentBlock(s); // 未闭合 thinking 或格式说明里的伪时间标签不应参与裁剪
   s = stripManagedTags(s); // 仅清理插件托管的尾部旁注
 
   // 最后一个 <bbs_start> 的位置:全局扫一遍取末次
@@ -402,6 +411,9 @@ const RE_END_CLOSE_G = new RegExp(`</${END_TAG}>`, 'gi');
  * 返回处理后的正文(调用方负责写回 mes)。
  */
 export function writeItemLogTag(mes: string, inline: string): string {
+  // 仅摘要模式不碰正文:既不新增旁注,也不主动清理已有楼层中的旧旁注。
+  if (apiSettings.summaryOnlyMode) return mes;
+
   let s = stripManagedTag(mes, ITEMS_TAG);
   const text = inline.trim();
   if (!text) return s;
@@ -428,6 +440,9 @@ export function readItemsTagText(mes: string): string | null {
  * inline 为空 → 只清旧块不写新块。返回处理后的正文。
  */
 export function writeVarLogTag(mes: string, inline: string): string {
+  // 与物品旁注同口径,所有自动摘要、重摘和楼内编辑路径统一停止写回。
+  if (apiSettings.summaryOnlyMode) return mes;
+
   const s = stripManagedTag(mes, VARS_TAG);
   const text = inline.trim();
   if (!text) return s;
@@ -446,28 +461,39 @@ export function readVarsTagText(mes: string): string | null {
 
 /* ============ 自动注册「仅显示层隐藏」正则到 ST ============ */
 
-// ST 全局正则脚本存在 extension_settings.regex(数组)。我们用固定 id 标识自己这条,做到幂等。
-// id 保持历史值 'bbs-time-tag-hide' 不变(改 id 会导致老用户旧正则残留 + 新建一条重复);
-// 显示名已更新——这条正则如今同时隐藏时间标签与物品变动标签。
-const HIDE_SCRIPT_ID = 'bbs-time-tag-hide';
-const HIDE_SCRIPT_NAME = 'Bách Bảo Khố · Ẩn nhãn ký ức';
+// ST 全局正则脚本存在 extension_settings.regex(数组)。每类标签使用独立固定 id,做到幂等。
+// 时间脚本保留历史 id 'bbs-time-tag-hide':升级时原来的合并规则会原位收窄为时间规则,
+// 不会留下旧规则再额外创建一条重复规则。
+const HIDE_TIME_SCRIPT_ID = 'bbs-time-tag-hide';
+const HIDE_ITEMS_SCRIPT_ID = 'bbs-items-tag-hide';
+const HIDE_VARS_SCRIPT_ID = 'bbs-vars-tag-hide';
 // regex_placement(见 ST regex/engine.js):0=MD_DISPLAY 1=USER_INPUT 2=AI_OUTPUT
 const PLACEMENT_MD_DISPLAY = 0;
 const PLACEMENT_USER_INPUT = 1;
 const PLACEMENT_AI_OUTPUT = 2;
 
-/** 一条同时吃掉 start/end/items/vars 标签(含其内部内容)的正则字符串(ST 用 /pattern/flags 形式) */
-function hideFindRegex(): string {
-  const timeTags = `${START_TAG}|${END_TAG}`;
+/** 时间标签只允许在同一行内闭合;两个标签写成完整分支,不会交叉配对。 */
+function hideTimeFindRegex(): string {
+  const start = `<${START_TAG}\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/${START_TAG}>`;
+  const end = `<${END_TAG}\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/${END_TAG}>`;
+  return `/${start}|${end}/gi`;
+}
+
+/** 物品旁注允许跨行,但只隐藏「独占行 + 插件物品动词格式」的完整块。 */
+function hideItemsFindRegex(): string {
   const items = `(^|\\r?\\n)[ \\t]*<${ITEMS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Nhận được|消耗|Tiêu hao|失去|Mất|获得)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${ITEMS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
+  return `/${items}/gi`;
+}
+
+/** 变量旁注允许跨行,但只隐藏「独占行 + 插件变量动词格式」的完整块。 */
+function hideVarsFindRegex(): string {
   const vars = `(^|\\r?\\n)[ \\t]*<${VARS_TAG}\\b[^>]*>[ \\t]*\\r?\\n(?:[ \\t]*(?:Thiết lập|设定|Thay đổi|变更|Thêm mới|新增|Xóa|删除)\\s+[^\\r\\n]*(?:\\r?\\n))+[ \\t]*<\\/${VARS_TAG}>[ \\t]*(?=\\r?\\n|$)`;
-  // 旁注块只隐藏「独占行 + 插件动词格式」;时间标签则隐藏成对标签里的时间文本。
-  return `/${items}|${vars}|<(${timeTags})\\b[^>]*>[\\s\\S]*?<\\/\\3>/gi`;
+  return `/${vars}/gi`;
 }
 
 /**
- * 确保 ST 里存在我们的「隐藏记忆标签」正则脚本(隐藏时间标签 + 物品变动标签,仅影响显示,不影响提示词)。
- * 幂等:按固定 id 查,缺则补、已存在则更新内容(防止旧版本格式残留)。用户手动删了下次启动会再加回。
+ * 确保 ST 里存在三条仅影响显示的隐藏正则。
+ * 幂等:逐条按固定 id 查,缺则补、已存在则更新内容(防止旧版本格式残留)。用户手动删了下次启动会再加回。
  */
 export function ensureHideRegexRegistered(): void {
   const ctx = getContext();
@@ -476,10 +502,7 @@ export function ensureHideRegexRegistered(): void {
   if (!Array.isArray(es.regex)) es.regex = [];
   const list = es.regex as Array<Record<string, unknown>>;
 
-  const script = {
-    id: HIDE_SCRIPT_ID,
-    scriptName: HIDE_SCRIPT_NAME,
-    findRegex: hideFindRegex(),
+  const common = {
     replaceString: '',
     trimStrings: [] as string[],
     // 只作用于「显示」:MD_DISPLAY;同时清掉用户输入/AI 输出显示里的残留标签,但不进提示词。
@@ -493,19 +516,43 @@ export function ensureHideRegexRegistered(): void {
     maxDepth: null,
   };
 
-  const idx = list.findIndex(s => s?.id === HIDE_SCRIPT_ID);
-  if (idx >= 0) list[idx] = { ...list[idx], ...script };
-  else list.push(script);
+  const scripts = [
+    {
+      ...common,
+      id: HIDE_TIME_SCRIPT_ID,
+      scriptName: 'Bách Bảo Thư · Ẩn nhãn thời gian',
+      findRegex: hideTimeFindRegex(),
+    },
+    {
+      ...common,
+      id: HIDE_ITEMS_SCRIPT_ID,
+      scriptName: 'Bách Bảo Thư · Ẩn nhãn vật phẩm',
+      findRegex: hideItemsFindRegex(),
+    },
+    {
+      ...common,
+      id: HIDE_VARS_SCRIPT_ID,
+      scriptName: 'Bách Bảo Thư · Ẩn nhãn biến số',
+      findRegex: hideVarsFindRegex(),
+    },
+  ];
+
+  for (const script of scripts) {
+    const idx = list.findIndex(s => s?.id === script.id);
+    if (idx >= 0) list[idx] = { ...list[idx], ...script };
+    else list.push(script);
+  }
   ctx?.saveSettingsDebounced?.();
 }
 
-/** 移除我们注册的隐藏正则(关闭时间标签功能时调用)。 */
+/** 移除我们注册的全部隐藏正则(关闭时间标签功能时调用)。 */
 export function removeHideRegex(): void {
   const ctx = getContext();
   const es = ctx?.extensionSettings as Record<string, unknown> | undefined;
   if (!es || !Array.isArray(es.regex)) return;
   const list = es.regex as Array<Record<string, unknown>>;
-  const next = list.filter(s => s?.id !== HIDE_SCRIPT_ID);
+  const ids = new Set([HIDE_TIME_SCRIPT_ID, HIDE_ITEMS_SCRIPT_ID, HIDE_VARS_SCRIPT_ID]);
+  const next = list.filter(s => !ids.has(String(s?.id ?? '')));
   if (next.length !== list.length) {
     es.regex = next;
     ctx?.saveSettingsDebounced?.();

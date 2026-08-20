@@ -41,6 +41,16 @@ export const derivedMeta = reactive<{ hasLeaf: boolean; leaves: LeafView[]; pend
   rev: 0,
 });
 
+function scalarText(v: unknown): string {
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  return '';
+}
+
+function optText(v: unknown): string | undefined {
+  return scalarText(v) || undefined;
+}
+
 /** 重放 chat 得到 state/items/plans,原地写回;并刷新 derivedMeta */
 export function recomputeDerived(): void {
   const ctx = getContext();
@@ -51,11 +61,17 @@ export function recomputeDerived(): void {
   memory.state.time = d.state.time;
   memory.state.location = d.state.location;
   memory.state.locationPath = d.state.locationPath;
+  memory.state.sceneFocus = d.state.sceneFocus;
+  // 年龄(age+ageTime 锚点对)也在 protagonist 上,漏拷会让 UI/注入永远读不到主角年龄
+  for (const key of ['gender', 'age', 'ageTime', 'identity', 'appearance', 'outfit', 'condition'] as const) {
+    memory.protagonist[key] = d.protagonist[key];
+  }
   memory.items.splice(0, memory.items.length, ...d.items);
   memory.plans.splice(0, memory.plans.length, ...d.plans);
   memory.scenes.splice(0, memory.scenes.length, ...d.scenes);
   memory.npcs.splice(0, memory.npcs.length, ...d.npcs);
   memory.itemLog.splice(0, memory.itemLog.length, ...d.itemLog);
+  memory.lifeDetails.splice(0, memory.lifeDetails.length, ...d.lifeDetails);
   // vars 是 JSON 对象:清空后按派生结果重填(不换 reactive 引用,保持页面响应式绑定)
   for (const k of Object.keys(memory.vars)) delete memory.vars[k];
   Object.assign(memory.vars, d.vars);
@@ -71,11 +87,11 @@ export function recomputeDerived(): void {
       const valid = leafValid(m);
       leaves.push({
         id: leaf.id,
-        text: leaf.text,
-        timeStart: leaf.timeStart,
-        timeEnd: leaf.timeEnd,
-        timeLabel: leaf.timeLabel,
-        createdAt: leaf.createdAt,
+        text: scalarText(leaf.text),
+        timeStart: optText(leaf.timeStart),
+        timeEnd: optText(leaf.timeEnd),
+        timeLabel: optText(leaf.timeLabel),
+        createdAt: typeof leaf.createdAt === 'number' ? leaf.createdAt : Date.now(),
         msgIndex: i,
         active: m.is_system === true,
         stale: !valid,
@@ -229,6 +245,7 @@ function migrateV2toV3(raw: Record<string, unknown>, chat: STMessage[] | null): 
 function mergeStoredDelta(a: StoredDelta, b: StoredDelta): void {
   if (b.time) a.time = b.time;
   if (b.location) a.location = b.location;
+  if (b.protagonist) a.protagonist = { ...(a.protagonist ?? {}), ...b.protagonist };
   if (b.items) {
     const ai = (a.items ??= {});
     if (b.items.add?.length) (ai.add ??= []).push(...b.items.add);
@@ -241,6 +258,7 @@ function mergeStoredDelta(a: StoredDelta, b: StoredDelta): void {
     if (b.scenes.update?.length) (as.update ??= []).push(...b.scenes.update);
     if (b.scenes.reparent?.length) (as.reparent ??= []).push(...b.scenes.reparent);
     if (b.scenes.remove?.length) (as.remove ??= []).push(...b.scenes.remove);
+    if (b.scenes.ops?.length) (as.ops ??= []).push(...b.scenes.ops);
   }
   if (b.plans) {
     const ap = (a.plans ??= {});
@@ -253,9 +271,32 @@ function mergeStoredDelta(a: StoredDelta, b: StoredDelta): void {
 
 /* ============ 载入 / 保存 ============ */
 
+function cleanSummaryNode(s: MemSummary, idx: number): MemSummary {
+  return {
+    id: scalarText(s.id) || `sum_bad_${idx}_${Date.now().toString(36)}`,
+    text: scalarText(s.text),
+    level: typeof s.level === 'number' ? s.level : 1,
+    createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
+    auto: s.auto !== false,
+    timeStart: optText(s.timeStart),
+    timeEnd: optText(s.timeEnd),
+    timeLabel: optText(s.timeLabel),
+    childIds: Array.isArray(s.childIds) ? s.childIds.map(x => scalarText(x)).filter(Boolean) : [],
+    imported: s.imported === true ? true : undefined,
+    importedFloorStart:
+      s.imported === true && Number.isFinite(s.importedFloorStart) && (s.importedFloorStart as number) >= 0
+        ? Math.floor(s.importedFloorStart as number)
+        : undefined,
+    importedFloorEnd:
+      s.imported === true && Number.isFinite(s.importedFloorEnd) && (s.importedFloorEnd as number) >= 0
+        ? Math.floor(s.importedFloorEnd as number)
+        : undefined,
+  };
+}
+
 function assignForest(target: BaibaiMemory, summaries: MemSummary[], varTemplates: Record<VarTier, VarTemplate>) {
   target.version = MEMORY_VERSION;
-  target.summaries = summaries;
+  target.summaries = summaries.map(cleanSummaryNode);
   target.varTemplates = varTemplates;
 }
 

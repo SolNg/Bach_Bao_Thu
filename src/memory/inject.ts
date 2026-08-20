@@ -13,13 +13,14 @@
 import { apiSettings, engineActiveHere } from '@/api/settings';
 import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
-import { classifyNpcPresence, findCurrentSceneId, getLeaf, leafValid } from './apply';
+import { buildSceneLocationIndex, classifyNpcPresence, findCurrentSceneId, getLeaf, itemReachableAtScene, leafValid } from './apply';
 import { fmtItems, fmtPlans, fmtResolvedPlans, renderVarsState, selectRecentResolvedPlans, MEMORY_BRIEFING_NOTE, MEMORY_BRIEFING_END } from './prompts';
+import { fmtNpcTiesContext } from './npcRelations';
 import { memory } from './store';
 import { compactTimeLabel, formatRange, latestStoryTime, splitTimeLabel, timeTagPrompt } from './timeTag';
-import { relativeTimeLabel, weekdayLabel } from './timeRel';
-import { selectViewNodes, type ViewNode } from './select';
-import type { LeafExtra, MemNpc, MemScene, MemSummary } from './types';
+import { relativeTimeLabel, weekdayLabel, ageDisplay, calculateRelativeDays } from './timeRel';
+import { selectViewNodes, selectLifeDetailsForInjection, type ViewNode } from './select';
+import type { LeafExtra, MemItem, MemLifeDetail, MemNpc, MemProtagonist, MemScene, MemSummary, SceneFocus } from './types';
 
 // 摘要页列表复用同一套选择逻辑,经此 re-export(纯算法在 select.ts,零依赖、可单测)
 export { selectViewNodes, type ViewNode };
@@ -59,9 +60,23 @@ function leafActiveAt(chat: STMessage[] | null, i: number): boolean {
 /** 用于决定状态快照相对最新 AI 楼的位置;与 engine.ts 的可追踪 AI 楼规则保持一致。 */
 function isTrackableAiMessage(m: STMessage | undefined): boolean {
   if (!m || m.is_user) return false;
+  if (m.extra?.bbs_omit) return false;
   if (typeof m.mes !== 'string' || !m.mes.trim()) return false;
   if (m.extra?.bbs_hidden) return true;
   return !m.is_system;
+}
+
+/** 触发匹配的近期上下文:最近几楼正文(新旧都可,含用户楼)拼一起,截断防暴。 */
+function recentContextText(): string {
+  const chat = getContext()?.chat;
+  if (!chat?.length) return '';
+  const texts: string[] = [];
+  for (let i = chat.length - 1; i >= 0 && texts.length < 6; i--) {
+    const m = chat[i];
+    const mes = typeof m?.mes === 'string' ? m.mes.trim() : '';
+    if (mes) texts.push(mes);
+  }
+  return texts.join('\n').slice(0, 4000);
 }
 
 /**
@@ -116,8 +131,12 @@ function buildView(
       timeLabel: s.timeLabel,
       createdAt: s.createdAt,
       childIds: s.childIds ?? [],
-      msgIndex: -1,
-      active: false,
+      // 导入历史以覆盖截止楼作为“历史发生位置”,便于 beforeIndex 判定;普通 comp 仍由后代叶子决定。
+      msgIndex: s.imported ? (s.importedFloorEnd ?? -1) : -1,
+      active: s.imported === true,
+      atomic: s.imported === true,
+      floorStart: s.importedFloorStart,
+      floorEnd: s.importedFloorEnd,
     });
   }
 
@@ -174,7 +193,11 @@ function nodeTime(n: ViewNode): string {
   return n.timeLabel ? compactTimeLabel(n.timeLabel) : '';
 }
 
-/** 把选出的节点拼成历史摘要文本块(带时间标签前缀);空则返回空串 */
+/**
+ * 把选出的节点拼成只带绝对时间的历史摘要文本块;空则返回空串。
+ * 这套渲染器供摘要/批量摘要/查询重写等副任务复用:它们各自有历史截止点,
+ * 不能沿用主对话「相对当前最新剧情」的口径,因此这里刻意不计算相对时间。
+ */
 export function renderHistoryNodes(nodes: ViewNode[]): string {
   return nodes
     .map(n => {
@@ -191,22 +214,55 @@ function nodeEventTime(n: ViewNode): string {
   return n.timeLabel ? splitTimeLabel(n.timeLabel).end ?? '' : '';
 }
 
+/** 取节点未压缩的起止时间;新字段优先,缺失端再从旧 timeLabel 回退。 */
+function nodeTimeRange(n: ViewNode): { start: string; end: string } {
+  const legacy = n.timeLabel ? splitTimeLabel(n.timeLabel) : {};
+  return {
+    start: n.timeStart?.trim() || legacy.start?.trim() || '',
+    end: n.timeEnd?.trim() || legacy.end?.trim() || '',
+  };
+}
+
+/** 给一个完整时间点追加相对时间与周几;无法推断的部分自然省略。 */
+function timePointWithRelative(time: string, now: string): string {
+  const value = time.trim();
+  if (!value) return '';
+  const parts = [relativeTimeLabel(value, now), weekdayLabel(value)].filter(Boolean);
+  return parts.length ? `${value}(${parts.join('·')})` : value;
+}
+
 /**
- * 注入专用:在绝对时间前再加一个相对前缀(如【(昨天) 1988/9/29 21:30】),帮主模型感知时间距离。
- * 参照点 now = 故事内最新时间;无法解析相对差的(架空纪年等)降级为只显示绝对时间。
- * 不并入 renderHistoryNodes —— 那个被摘要模型上下文复用,不能带相对前缀(会污染且参照点不同)。
- *
- * ⚠️ 仅**叶子**(未压缩的单楼摘要)加相对前缀:它指向某一刻、相对距离有意义。
- * 压缩节点(总结)跨多楼、本身就是一段时间范围,标个「(昨天)」反而误导主模型、易出错 —— 只给绝对时间。
- *
- * 周几与相对时间并入同一个括号(相对·周三);仅标准公历带年份才有周几(weekdayLabel 自带门槛)。
+ * 总结节点跨越一段时间,不能用单个「昨天」代表整段。
+ * 因此起点、终点分别相对同一个 now 计算,并保留两端完整绝对时间:
+ * 【1988/9/28 22:00(前天·周三) - 1988/9/29 08:00(昨天·周四)】
  */
-function renderHistoryNodesWithRelative(nodes: ViewNode[], now: string): string {
+function nodeRangeWithRelative(n: ViewNode, now: string): string {
+  const { start, end } = nodeTimeRange(n);
+  if (!start && !end) return '';
+  if (start && end && start !== end) {
+    return `${timePointWithRelative(start, now)} - ${timePointWithRelative(end, now)}`;
+  }
+  return timePointWithRelative(start || end, now);
+}
+
+/**
+ * 主对话注入/公开历史宏使用:为历史节点补相对时间,帮模型感知剧情距离。
+ * 参照点 now = 故事内最新时间;无法解析相对差的(架空纪年等)降级为只显示绝对时间。
+ * 不并入 renderHistoryNodes —— 后者被摘要模型等副任务复用,截止点和参照点不同。
+ *
+ * 叶子摘要指向单楼,维持【(昨天·周三) 绝对时间】格式。
+ * 总结跨多楼,按起止端分别标注为【起始(相对) - 结束(相对)】,避免用单个相对时间误代表整段。
+ * 周几与相对时间并入同一个括号;仅标准公历带年份才有周几(weekdayLabel 自带门槛)。
+ */
+export function renderHistoryNodesWithRelative(nodes: ViewNode[], now: string): string {
   return nodes
     .map(n => {
+      if (n.kind === 'comp') {
+        const range = nodeRangeWithRelative(n, now);
+        return range ? `【${range}】${n.text}` : n.text;
+      }
       const t = nodeTime(n);
       if (!t) return n.text;
-      if (n.kind !== 'leaf') return `【${t}】${n.text}`;
       const event = nodeEventTime(n);
       const parts = [relativeTimeLabel(event, now), weekdayLabel(event)].filter(Boolean);
       return parts.length ? `【(${parts.join('·')}) ${t}】${n.text}` : `【${t}】${n.text}`;
@@ -224,17 +280,6 @@ export function buildHistoryInjectionText(): string {
   // 注入路径带相对时间前缀;参照点 = 故事内最新时间(读正文标签,不受是否已摘影响)
   // 首尾私密简报框定,避免主模型把摘要当成要复述/输出的模板
   return `${MEMORY_BRIEFING_NOTE}\n[Tóm tắt cốt truyện lịch sử]\n${renderHistoryNodesWithRelative(sums, latestStoryTime(chat))}\n${MEMORY_BRIEFING_END}`;
-}
-
-/**
- * 物品存放地是否与当前地点匹配(可达):包含式模糊匹配,任一方包含另一方即算。
- * 兼容 AI 命名粗细不一(「客栈」⊂「城西客栈二楼」)。空地点不匹配。
- */
-function locationReachable(itemLoc: string | undefined, here: string): boolean {
-  const a = (itemLoc ?? '').trim();
-  const b = here.trim();
-  if (!a || !b) return false;
-  return a.includes(b) || b.includes(a);
 }
 
 /**
@@ -261,18 +306,6 @@ function sceneChain(scenes: MemScene[], node: MemScene | null): MemScene[] {
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }
   return chain;
-}
-
-/**
- * 物品是否在「当前地点或其祖先链任一级」可达。
- * 联动:当前在「归雁客栈二楼」,存放在「归雁客栈」(其祖先)的物品也算可达 → 随地点一起发。
- * chain 为空(无场景数据)时退回纯字符串 locationReachable(here),保证旧数据不回归。
- */
-function itemReachableInScene(itemLoc: string | undefined, here: string, chain: MemScene[]): boolean {
-  if (!chain.length) return locationReachable(itemLoc, here);
-  const a = (itemLoc ?? '').trim();
-  if (!a) return false;
-  return chain.some(n => locationReachable(itemLoc, n.name) || locationReachable(itemLoc, n.path.join('')));
 }
 
 /**
@@ -314,6 +347,23 @@ function oneLine(s: string | undefined): string {
   return (s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
 
+/** 主角不参与 NPC 在场分档;已有字段始终完整注入。年龄按锚点+当前故事时间推算(now)。 */
+function fmtProtagonistContext(protagonist: MemProtagonist, name: string, now: string): string {
+  const fields: Array<[string, string | undefined]> = [
+    ['Giới tính', protagonist.gender],
+    ['Tuổi', ageDisplay(protagonist.age, protagonist.ageTime, now)],
+    ['Thân phận', protagonist.identity],
+    ['Ngoại hình', protagonist.appearance],
+    ['Trang phục', protagonist.outfit],
+    ['Trạng thái', protagonist.condition],
+  ];
+  const lines = fields
+    .filter(([, value]) => oneLine(value))
+    .map(([label, value]) => `  - ${label}:${oneLine(value)}`);
+  if (!lines.length) return '';
+  return `${oneLine(name) || 'Nhân vật chính'}:\n${lines.join('\n')}`;
+}
+
 /** 把 NPC 的「即时状态」(着装/状态/所在)拼成一段尾注;无则空串。供在场与主要角色组复用。 */
 function npcStateTail(n: MemNpc, withPlace: boolean): string {
   const tail: string[] = [];
@@ -327,15 +377,30 @@ function npcStateTail(n: MemNpc, withPlace: boolean): string {
 }
 
 /**
+ * 关系的「称谓头」:取 relation 第一个逗号/分号/破折号前的部分(引导 AI 把称谓写在开头)。
+ * 供不在场档用——「主角之兄」这种短称谓和性别同级重要(把亲哥写成陌生人与搞错性别同样致命),
+ * 但整句态度描述在不在场档太贵,只留称谓。
+ */
+function relationHead(relation: string | undefined): string {
+  const r = oneLine(relation);
+  if (!r) return '';
+  const head = r.split(/[,,;;、——]/)[0].trim();
+  // 称谓应当很短;拿到一长句说明 AI 没按「称谓在前」写,整句注入反而贵 → 放弃
+  return head.length <= 12 ? head : '';
+}
+
+/**
  * 渲染 NPC 名册注入块(分四档省 token):
  *  - **主要角色**(important):永远全量置顶,**突出即时状态面板**(着装/状态/所在),身份/性格/外貌从简。
- *  - 在场(随行 / 所在地=主角当前节点)→ 全量:名 + 身份 + 性格 + 外貌 + 即时状态。
- *  - **同区域**(抬头最多一级就与主角共处)→ 轻量:名 + 身份 + 性格 + 所在地。留个性格,免得 AI
+ *  - 与其他角色的长期关系(ties)独立全局输出一次，不受以下在场分档影响。
+ *  - 在场(随行 / 所在地=主角当前节点)→ 全量:名 + 性别 + 年龄 + 身份 + 关系 + 性格 + 外貌 + 即时状态。
+ *  - **同区域**(抬头最多一级就与主角共处)→ 轻量:名 + 性别 + 年龄 + 身份 + 关系 + 性格 + 所在地。留个性格,免得 AI
  *    临时拉其出场时凭空 OOC;但砍掉外貌/即时状态这俩大头,人多时省得多。
- *  - 不在场(更上级祖先/更远旁支)→ 只发 名 + 身份(title)。
- * 无 NPC 返回空串。
+ *  - 不在场(更上级祖先/更远旁支)→ 只发 名 + 性别 + 关系称谓 + 身份(title)。
+ * **性别在所有档都发**(包括不在场),防 AI 搞错性别;关系的**称谓头**同理(把亲哥写成陌生人同级严重)。
+ * 年龄按锚点+当前故事时间(now)推算后注入,时间跳跃自动长岁。无 NPC 返回空串。
  */
-function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locationPath?: string[]): string {
+function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locationPath: string[] | undefined, now: string): string {
   if (!npcs.length) return '';
   const main: MemNpc[] = [];
   const present: MemNpc[] = [];
@@ -348,16 +413,19 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
     else if (p === 'nearby') nearby.push(n);
     else absent.push(n);
   }
+  const age = (n: MemNpc): string => oneLine(ageDisplay(n.age, n.ageTime, now));
 
   const lines: string[] = [];
+  const ties = fmtNpcTiesContext(npcs);
+  if (ties) lines.push(ties);
   if (main.length) {
-    // 主要角色:状态面板优先。身份留一句帮定位,外貌/性格从简(卡里通常已有),重点是即时状态。
+    // 主要角色:状态面板优先。身份/关系留一句帮定位,外貌/性格从简(卡里通常已有),重点是即时状态。
     const detailed = main
       .map(n => {
-        const gender = oneLine(n.gender) ? `·${oneLine(n.gender)}` : '';
-        const title = oneLine(n.title) ? `·${oneLine(n.title)}` : '';
-        const head = gender || title ? `${n.name}(${[gender, title].filter(Boolean).join('')})` : n.name;
-        return `  - ${head}${npcStateTail(n, true)}`;
+        const inBracket = [oneLine(n.gender), age(n), oneLine(n.title)].filter(Boolean);
+        const head = inBracket.length ? `${n.name}(${inBracket.join('·')})` : n.name;
+        const rel = oneLine(n.relation) ? ` —— Với nhân vật chính: ${oneLine(n.relation)}` : '';
+        return `  - ${head}${rel}${npcStateTail(n, true)}`;
       })
       .join('\n');
     lines.push(`Nhân vật chính (diễn viên cốt lõi, cần luôn giữ sự liền mạch của trạng thái hiện tại):\n${detailed}`);
@@ -366,11 +434,10 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
     const detailed = present
       .map(n => {
         const parts = [n.name];
-        const inBracket: string[] = [];
-        if (oneLine(n.gender)) inBracket.push(oneLine(n.gender));
-        if (oneLine(n.title)) inBracket.push(oneLine(n.title));
+        const inBracket = [oneLine(n.gender), age(n), oneLine(n.title)].filter(Boolean);
         if (inBracket.length) parts.push(`(${inBracket.join('·')})`);
         const profile: string[] = [];
+        if (oneLine(n.relation)) profile.push(`Với nhân vật chính: ${oneLine(n.relation)}`);
         if (oneLine(n.personality)) profile.push(`Tính cách: ${oneLine(n.personality)}`);
         if (oneLine(n.desc)) profile.push(oneLine(n.desc));
         const profileStr = profile.length ? ` —— ${profile.join(';')}` : '';
@@ -381,30 +448,29 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
     lines.push(`Nhân vật có mặt:\n${detailed}`);
   }
   if (nearby.length) {
-    // 同区域:名 + 身份 + 性格 + 所在地;砍掉外貌/即时状态。留性格以稳住临时出场时的人设。
+    // 同区域:名 + 性别 + 年龄 + 身份 + 关系 + 性格 + 所在地;砍掉外貌/人际/即时状态。留性格以稳住临时出场时的人设。
     const brief = nearby
       .map(n => {
-        const inBracket: string[] = [];
-        if (oneLine(n.gender)) inBracket.push(oneLine(n.gender));
-        if (oneLine(n.title)) inBracket.push(oneLine(n.title));
+        const inBracket = [oneLine(n.gender), age(n), oneLine(n.title)].filter(Boolean);
         const bracket = inBracket.length ? `(${inBracket.join('·')})` : '';
-        const pers = oneLine(n.personality) ? ` —— Tính cách: ${oneLine(n.personality)}` : '';
-        const place = oneLine(n.location) ? ` [Ở: ${oneLine(n.location)}]` : '';
+        const profile: string[] = [];
+        if (oneLine(n.relation)) profile.push(`Với nhân vật chính: ${oneLine(n.relation)}`);
+        if (oneLine(n.personality)) profile.push(`Tính cách: ${oneLine(n.personality)}`);
+        const pers = profile.length ? ` —— ${profile.join(';')}` : '';
+        const place = oneLine(n.location) ? ` [Tại: ${oneLine(n.location)}]` : '';
         return `  - ${n.name}${bracket}${pers}${place}`;
       })
       .join('\n');
     lines.push(`Nhân vật cùng khu vực (ở gần nhưng chưa chắc chạm mặt; có thể cho xuất hiện tự nhiên khi cần, không tự ý đổi thiết lập):\n${brief}`);
   }
   if (absent.length) {
-    // 不在场:仅名 + 身份,按所在地括注;无外貌/性格/状态
+    // 不在场:仅名 + 性别 + 关系称谓 + 身份,按所在地括注;无外貌/性格/状态
     const brief = absent
       .map(n => {
-        const inBracket: string[] = [];
-        if (oneLine(n.gender)) inBracket.push(oneLine(n.gender));
-        if (oneLine(n.title)) inBracket.push(oneLine(n.title));
+        const inBracket = [oneLine(n.gender), relationHead(n.relation), oneLine(n.title)].filter(Boolean);
         const bracket = inBracket.length ? `(${inBracket.join('·')})` : '';
         const loc = oneLine(n.location);
-        return `  - ${n.name}${bracket}${loc ? ` [Ở: ${loc}]` : ''}`;
+        return `  - ${n.name}${bracket}${loc ? ` [Tại: ${loc}]` : ''}`;
       })
       .join('\n');
     lines.push(`Các nhân vật đã biết khác (không ở bối cảnh hiện tại, chỉ tên và thân phận):\n${brief}`);
@@ -412,8 +478,72 @@ function fmtNpcContext(npcs: MemNpc[], scenes: MemScene[], here: string, locatio
   return lines.join('\n');
 }
 
+/**
+ * 渲染指定地点视角下的物品上下文。
+ * 正常状态注入与「前往地点」草稿共用这一入口，确保寄存物品的可达判定不会分叉。
+ */
+function fmtItemContext(items: MemItem[], scenes: MemScene[], here: string, locationPath?: string[]): string[] {
+  const current = findCurrentScene(scenes, here, locationPath);
+  const sceneIndex = buildSceneLocationIndex(scenes);
+  const reachable: MemItem[] = [];
+  const elsewhere: MemItem[] = [];
+
+  for (const item of items) {
+    if (item.carried !== false || itemReachableAtScene(scenes, item.location, current, here, sceneIndex)) {
+      reachable.push(item);
+    } else {
+      elsewhere.push(item);
+    }
+  }
+
+  const blocks = [
+    `Danh sách vật phẩm:\n${fmtItems(reachable.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })))}`,
+  ];
+  if (elsewhere.length) {
+    const brief = elsewhere
+      .map(i => `  - ${i.name}${typeof i.qty === 'number' ? ` ×${i.qty}` : ''}(Gửi tại: ${oneLine(i.location) || 'một nơi nào đó'})`)
+      .join('\n');
+    blocks.push(`Vật phẩm gửi ở nơi khác (trở về địa điểm tương ứng mới có thông tin đầy đủ):\n${brief}`);
+  }
+  return blocks;
+}
+
+/**
+ * 为场景页的「前往」操作生成可编辑的用户草稿。
+ * 只临时把目标节点当作当前地点来计算场景、物品和 NPC 上下文，不修改 memory.state。
+ */
+export function buildTravelDraft(target: MemScene): string {
+  const here = target.name;
+  const locationPath = target.path;
+  const destination = target.path.join(' › ');
+  const blocks: string[] = [];
+
+  const sceneBlock = fmtSceneContext(memory.scenes, here, locationPath);
+  if (sceneBlock) blocks.push(`Ký ức địa điểm:\n${sceneBlock}`);
+  blocks.push(...fmtItemContext(memory.items, memory.scenes, here, locationPath));
+
+  const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locationPath, memory.state.time);
+  if (npcBlock) blocks.push(`Danh sách NPC:\n${npcBlock}`);
+
+  return [
+    `Đi đến 「${destination}」, hãy tiếp tục cốt truyện từ sau khi đến nơi.`,
+    `Dưới đây là các ký ức liên quan sau khi đến địa điểm đó, hãy giữ thiết lập nhất quán:\n${blocks.join('\n')}`,
+  ].join('\n\n');
+}
+
 /** 组合当前结构化状态注入文本;无有意义状态时返回空串。 */
 export function buildStateInjectionText(): string {
+  // 仅摘要模式保留内部状态供副 API、页面和公开查询使用,主模型只接收剧情摘要。
+  if (apiSettings.summaryOnlyMode) return '';
+
+  // 注入设置(设置页「注入设置」区):只影响这里发给主模型的内容;
+  // 副 API 摘要走 prompts.ts 自己的状态渲染,始终见全量、照常记录,不受这些开关影响。
+  // 依赖:NPC 在场分档 / 物品可达判定都走场景树 → 场景不注入时 NPC/物品随之不注入。
+  const inj = apiSettings.injection;
+  const scenesOn = inj.scenes;
+  const npcsOn = inj.npcs && scenesOn;
+  const itemsOn = inj.items && scenesOn;
+
   const st: string[] = [];
   if (memory.state.time) {
     // 周几只在标准公历带年份时有(weekdayLabel 自带门槛),古风/架空时间不标
@@ -422,32 +552,53 @@ export function buildStateInjectionText(): string {
   }
   if (memory.state.location) st.push(`Địa điểm hiện tại:${oneLine(memory.state.location)}`);
 
+  // 互动局势卡:衔接当下场面。tension/将发生仅作隐性氛围约束,明确告知勿点破——防过度提及。
+  const focus = memory.state.sceneFocus;
+  if (inj.sceneFocus && focus) {
+    const bits: string[] = [`Cục diện: ${oneLine(focus.situation)}`];
+    const who = focus.participants.map(oneLine).filter(Boolean).join('、');
+    if (who) bits.push(`Có mặt: ${who}`);
+    if (focus.currentFocus) bits.push(`Tiêu điểm hiện tại: ${oneLine(focus.currentFocus)}`);
+    if (focus.tension) bits.push(`Sức căng tương tác: ${oneLine(focus.tension)} (ràng buộc bầu không khí ngầm: thể hiện tự nhiên là đủ, đừng nói toạc ra hay nhắc lại nhiều lần)`);
+    if (focus.pendingBeat) bits.push(`Sắp xảy ra: ${oneLine(focus.pendingBeat)} (chuyển tiếp tự nhiên là đủ, đừng thúc đẩy gượng ép)`);
+    st.push(`[Cục diện tương tác hiện tại]\n${bits.join('\n')}`);
+  }
+
+  // 生活小档案:置顶常驻 + 关键词触发的时效/沉降层。「记住 ≠ 每回合必提」——没命中就不出现。
+  // 记录始终开启(无开关);这里 injection.lifeDetails 只管「注入」。
+  if (inj.lifeDetails && memory.lifeDetails.length) {
+    const picked = selectLifeDetailsForInjection(memory.lifeDetails, recentContextText(), memory.state.time, calculateRelativeDays);
+    if (picked.length) {
+      const lines = picked.map(d => `- ${oneLine(d.text)}`);
+      st.push(`[Chi tiết đời sống của nhân vật chính]\n${lines.join('\n')}\n(chỉ tham khảo khi liên quan tự nhiên đến cuộc hội thoại hiện tại; đừng nhắc lại từng mục, đừng cố ý đề cập, không dùng đến thì bỏ qua)`);
+    }
+  }
+
+  // 主角状态自包含,不依赖场景树,独立开关。
+  if (inj.protagonist) {
+    const protagonistBlock = fmtProtagonistContext(memory.protagonist, getContext()?.name1 ?? '', memory.state.time);
+    if (protagonistBlock) st.push(`[Trạng thái hiện tại của nhân vật chính]\n${protagonistBlock}`);
+  }
+
   const here = memory.state.location || '';
   const locPath = memory.state.locationPath;
   // 场景树:当前地点 + 祖先链(详细) + 其他地点(仅名称)。祖先链同时用于物品/NPC 可达判定。
-  const sceneBlock = fmtSceneContext(memory.scenes, here, locPath);
-  if (sceneBlock) st.push(`Ký ức địa điểm:\n${sceneBlock}`);
-  const current = findCurrentScene(memory.scenes, here, locPath);
-  const chain = sceneChain(memory.scenes, current);
+  if (scenesOn) {
+    const sceneBlock = fmtSceneContext(memory.scenes, here, locPath);
+    if (sceneBlock) st.push(`Ký ức địa điểm:\n${sceneBlock}`);
+  }
 
   // 物品分两组省 token:可达(随身 / 存放地落在当前地点或其祖先链)发全量(名+量+描述);
   // 他处寄存的只发名+数量(砍掉描述这个大头),既省 token 又不至于让主模型以为东西没了。
-  const reachable = memory.items.filter(i => i.carried !== false || itemReachableInScene(i.location, here, chain));
-  const elsewhere = memory.items.filter(i => !(i.carried !== false || itemReachableInScene(i.location, here, chain)));
-  st.push(`Danh sách vật phẩm:\n${fmtItems(reachable.map(i => ({ name: i.name, qty: i.qty, desc: i.desc, carried: i.carried, location: i.location })))}`);
-  if (elsewhere.length) {
-    // 仅名+数量,按地点括注;无描述
-    const brief = elsewhere
-      .map(i => `  - ${i.name}${typeof i.qty === 'number' ? ` ×${i.qty}` : ''}(Lưu tại:${oneLine(i.location) || 'Nơi nào đó'})`)
-      .join('\n');
-    st.push(`Vật phẩm gửi ở nơi khác (trở về địa điểm tương ứng mới có thông tin đầy đủ):\n${brief}`);
-  }
+  if (itemsOn) st.push(...fmtItemContext(memory.items, memory.scenes, here, locPath));
   // 注:近期物品变动不在此注入。改为摘要后写进对应楼层正文 </bbs_end> 之后(见 engine.ts),
   // 窗口内全文楼层天然可见、滚出窗口自然消失 —— 符合「物品变动只在那段时间有用」的取舍。
 
   // NPC 名册四档:在场发全量;同区域发名+身份+性格+所在地;不在场只发名+身份。NPC 越多省得越多。
-  const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locPath);
-  if (npcBlock) st.push(`Danh sách NPC:\n${npcBlock}`);
+  if (npcsOn) {
+    const npcBlock = fmtNpcContext(memory.npcs, memory.scenes, here, locPath, memory.state.time);
+    if (npcBlock) st.push(`Danh sách NPC:\n${npcBlock}`);
+  }
 
   const openPlans = memory.plans
     .filter(p => p.status === 'open')
@@ -475,7 +626,8 @@ export function buildStateInjectionText(): string {
 
   // 状态块在有任何有意义内容时才注入(物品/计划即使空也会有「(无)」占位,
   // 但只要存在摘要或时间/地点就值得带上整块)
-  const hasState = memory.state.time || memory.state.location || memory.items.length || memory.scenes.length || memory.npcs.length || openPlans.length || hasVarState;
+  const hasProtagonist = inj.protagonist && Object.values(memory.protagonist).some(value => !!oneLine(value));
+  const hasState = memory.state.time || memory.state.location || (inj.sceneFocus && memory.state.sceneFocus) || hasProtagonist || (itemsOn && memory.items.length) || (scenesOn && memory.scenes.length) || (npcsOn && memory.npcs.length) || openPlans.length || hasVarState || (inj.lifeDetails && memory.lifeDetails.length);
   if (!hasState) return '';
   // 首尾私密简报框定,避免主模型把状态快照当成要复述/输出的模板(正文后跟吐一份状态)
   return `${MEMORY_BRIEFING_NOTE}\n[Trạng thái hiện tại]\n${st.join('\n')}\n${MEMORY_BRIEFING_END}`;
@@ -487,6 +639,29 @@ export function buildStateInjectionText(): string {
  */
 export function buildInjectionText(): string {
   return [buildHistoryInjectionText(), buildStateInjectionText()].filter(Boolean).join('\n\n').trim();
+}
+
+/** 按 ST 自身 tokenizer 不可用时的兜底口径估算文本 token 数。 */
+function estimateTextTokens(blocks: string[]): number {
+  const bytes = blocks.filter(Boolean).reduce((sum, text) => sum + new TextEncoder().encode(text).length, 0);
+  return Math.ceil(bytes / 3.35);
+}
+
+/**
+ * 估算当前实际会注入主对话的 token 数,拆成摘要与其他两类。
+ * “其他”包含当前结构化状态与时间标签提示词。
+ * 这里只用于给用户一个直观量级,不请求后端,也不计聊天模板包装带来的少量额外 token。
+ */
+export function estimateInjectionTokenBreakdown(): { summary: number; other: number } {
+  if (!engineActiveHere()) return { summary: 0, other: 0 };
+
+  return {
+    summary: estimateTextTokens([buildHistoryInjectionText()]),
+    other: estimateTextTokens([
+      buildStateInjectionText(),
+      apiSettings.autoSummaryEnabled ? timeTagPrompt() : '',
+    ]),
+  };
 }
 
 /** 把当前记忆刷新到 ST 的扩展提示槽。ST 未就绪/旧版无此 API 时静默跳过。 */
