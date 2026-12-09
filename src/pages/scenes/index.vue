@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
+import BbsSelect from '@/components/BbsSelect.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
@@ -172,6 +173,14 @@ const sceneOptions = computed(() =>
     .map(s => ({ id: s.id, name: s.name, depth: s.path.length - 1 })),
 );
 
+/** 转成 BbsSelect 选项:层级仍用全角空格缩进(自绘菜单里同样保留前导空白,不像 HTML 会折叠) */
+function parentOptions(list: { id: string; name: string; depth: number }[]) {
+  return [
+    { value: '', label: '(Địa điểm cấp cao nhất)' },
+    ...list.map(o => ({ value: o.id, label: '　'.repeat(o.depth) + o.name })),
+  ];
+}
+
 /* —— 新增地点(弹窗):选上级(已有路径 / 顶级)+ 填新名 + 描述 —— */
 const composerOpen = ref(false);
 const newParentId = ref(''); // 选中的上级 id;'' = 顶级
@@ -192,8 +201,8 @@ function closeComposer() {
 }
 function addScene() {
   const name = newName.value.trim();
-  // 描述必填:写不出描述的地点不记(与 AI 同规则)
-  if (!name || !newDesc.value.trim()) return;
+  // 描述可空:与 AI 同规则(建点宽、描述严),写不出描述也先把地点记下
+  if (!name) return;
   const parent = memory.scenes.find(s => s.id === newParentId.value);
   const path = parent ? [...parent.path, name] : [name];
   if (memory.scenes.some(s => s.id === sceneId(path))) {
@@ -241,7 +250,8 @@ const editParentOptions = computed(() => {
 function saveEdit() {
   const e = editing.value;
   const name = e?.name.trim();
-  if (!e || !name || !e.desc.trim()) return; // 描述必填
+  if (!e || !name) return;
+  const desc = e.desc.trim(); // 可空:删空=清除描述,节点保留
   const parent = memory.scenes.find(s => s.id === e.parentId);
   const newPath = parent ? [...parent.path, name] : [name];
   const pathChanged = sceneId(newPath) !== sceneId(e.path);
@@ -252,10 +262,10 @@ function saveEdit() {
       toast(`Địa điểm 「${newPath.join(' › ')}」 đã tồn tại, không thể ghi đè hay gộp.`, 'warning');
       return;
     }
-    // 换父 / 改名 / 插层:一条 reparent 原子完成,连子树平移 + 顺带写新名描述
-    saved = reparentScene(e.path, newPath, { [name]: e.desc.trim() });
+    // 换父 / 改名 / 插层:一条 reparent 原子完成,连子树平移 + 顺带写新名描述(删空=清除原描述)
+    saved = reparentScene(e.path, newPath, { [name]: desc });
   } else {
-    saved = editSceneDesc(e.path, e.desc);
+    saved = editSceneDesc(e.path, desc);
   }
   if (!saved) {
     toast('Không lưu được địa điểm, hãy chắc chắn cuộc trò chuyện hiện tại đã có tóm tắt hợp lệ.', 'error');
@@ -373,26 +383,21 @@ function confirmTravel() {
           <span class="bbs-modal-title">Thêm địa điểm</span>
           <button class="bbs-item-act" type="button" title="Đóng" @click="closeComposer"><Icon name="close" /></button>
         </header>
-        <label class="bbs-modal-field">
+        <div class="bbs-modal-field">
           <span class="bbs-modal-label">Địa điểm cấp trên (chọn từ địa điểm đã có, hoặc đặt làm cấp cao nhất)</span>
-          <select v-model="newParentId" class="bbs-input">
-            <option value="">(Địa điểm cấp cao nhất)</option>
-            <option v-for="o in sceneOptions" :key="o.id" :value="o.id">
-              {{ '　'.repeat(o.depth) }}{{ o.name }}
-            </option>
-          </select>
-        </label>
+          <BbsSelect v-model="newParentId" :options="parentOptions(sceneOptions)" aria-label="Địa điểm cấp trên" />
+        </div>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Tên</span>
           <input ref="nameInput" v-model="newName" class="bbs-input" type="text" placeholder="Tên địa điểm mới" @keydown.enter="addScene" />
         </label>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Mô tả (bắt buộc)</span>
+          <span class="bbs-modal-label">Mô tả (tùy chọn)</span>
           <textarea v-model="newDesc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Nơi này là gì, có đặc điểm gì"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeComposer">Hủy</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!newName.trim() || !newDesc.trim()" @click="addScene">Thêm</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!newName.trim()" @click="addScene">Thêm</button>
         </footer>
       </div>
     </ModalMask>
@@ -409,22 +414,17 @@ function confirmTravel() {
           <span class="bbs-modal-label">Tên</span>
           <input v-model="editing.name" class="bbs-input" type="text" placeholder="Tên địa điểm" />
         </label>
-        <label class="bbs-modal-field">
+        <div class="bbs-modal-field">
           <span class="bbs-modal-label">Địa điểm cấp trên (đổi ở đây sẽ chuyển cả các địa điểm con)</span>
-          <select v-model="editing.parentId" class="bbs-input">
-            <option value="">(Địa điểm cấp cao nhất)</option>
-            <option v-for="o in editParentOptions" :key="o.id" :value="o.id">
-              {{ '　'.repeat(o.depth) }}{{ o.name }}
-            </option>
-          </select>
-        </label>
+          <BbsSelect v-model="editing.parentId" :options="parentOptions(editParentOptions)" aria-label="Địa điểm cấp trên" />
+        </div>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Mô tả (bắt buộc)</span>
+          <span class="bbs-modal-label">Mô tả (tùy chọn)</span>
           <textarea v-model="editing.desc" class="bbs-input bbs-modal-textarea" rows="3" placeholder="Nơi này là gì, có đặc điểm gì"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelEdit">Hủy</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!editing.name.trim() || !editing.desc.trim()" @click="saveEdit">Lưu</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!editing.name.trim()" @click="saveEdit">Lưu</button>
         </footer>
       </div>
     </ModalMask>

@@ -13,6 +13,18 @@ import { apiSettings } from '@/api/settings';
 import { getContext, type STMessage } from '@/st/context';
 import { stripBaiBaiImageTags } from './imageTag';
 import type { LeafExtra } from './types';
+// 旁注协议:说明旁注标签只读。时间标签不需要 NVWA 核心。
+import builtinProtocolsRaw from './prompts/builtin-protocols.txt?raw';
+
+/** 取 08 的 LEDGER_PROTOCOL 分节(旁注标签与正文分工)。 */
+const LEDGER_PROTOCOL = (() => {
+  const re = /^=====\s*LEDGER_PROTOCOL\s*=====\s*$/m;
+  const m = builtinProtocolsRaw.match(re);
+  if (!m || m.index === undefined) return '';
+  const rest = builtinProtocolsRaw.slice(m.index + m[0].length);
+  const next = rest.search(/^=====\s*.+?\s*=====\s*$/m);
+  return (next >= 0 ? rest.slice(0, next) : rest).trim();
+})();
 
 /** 标签固定标识(解析正则与隐藏正则都依赖它) */
 export const START_TAG = 'bbs_start';
@@ -53,7 +65,9 @@ Quy tắc:
 ${RULE_COMPLETE_TIME_ANCHOR}
 
 【Định dạng KHÔNG cần xuất ra】
-Phần trạng thái hiện tại trong bản tin riêng là nội dung plugin ký ức cung cấp để bạn nắm được tình tiết trước đó, chứ không phải định dạng yêu cầu bạn xuất ra ở cuối chính văn; trong mọi trường hợp, đừng xuất bản tin riêng ở cuối chính văn`;
+Phần trạng thái hiện tại trong bản tin riêng là nội dung plugin ký ức cung cấp để bạn nắm được tình tiết trước đó, chứ không phải định dạng yêu cầu bạn xuất ở cuối chính văn; bất kể lúc nào cũng không được xuất bản tin riêng ở cuối chính văn
+
+${LEDGER_PROTOCOL}`;
 
 /** 当前生效的固定提示词(用户自定义优先,空则用内置默认)。 */
 export function timeTagPrompt(): string {

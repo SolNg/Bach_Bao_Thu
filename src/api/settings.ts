@@ -28,15 +28,23 @@ export interface ApiChannel {
   timeoutSec: number;
   /** 流式传输(默认关);开启后按 SSE 增量拼接 */
   stream: boolean;
-  /**
-   * 发送预填充(默认开)。摘要/批量请求末尾带一条 assistant 预填充消息,引导模型从思维链续写、
-   * 并压制拒答。Claude 等原生支持预填充的后端收益明显;若端点要求「最后一条必须是 user」
-   * 或为纯 OpenAI 端点(预填充不被续写、形同浪费),可关掉——关掉只是不发那条尾 assistant,
-   * 思维链引导仍由 system 检查清单承担,不影响功能。 */
-  prefill: boolean;
   /** 排除参数:这些字段名会在构造请求体时从 body 中删除,
    *  用于规避不接受某些参数(如 temperature/max_tokens)的兼容端点报错。 */
   excludeParams: string[];
+  /**
+   * 思考强度(推理模型的 reasoning_effort)。空串 = auto = 不发这个参数(默认,老渠道即此值)。
+   *
+   * 取值不做白名单校验,原样发给端点:各家词汇不统一(OpenAI 的 minimal/low/medium/high/xhigh、
+   * 部分中转站的 max/none……),中转站比我们更清楚自己的模型吃什么,校验只会误伤。
+   *
+   * 非空时整条请求改走 custom 源(见 api/client.ts 的 buildRequestBody):
+   * ST 代理对 openai 源的 reasoning_effort 有**模型名白名单**(src/constants.js 的
+   * OPENAI_REASONING_EFFORT_MODELS,精确匹配 o1/o3/gpt-5 那批),模型名对不上就**静默丢弃且照样返回 200**——
+   * 用户设了却毫无效果、还看不出来。custom 源的 custom_include_body 是纯 merge,不过白名单。
+   *
+   * 跨插件:与柏宝绘/柏宝砚共享同一份渠道(baibai_api_channels),三家字段名一致。
+   */
+  reasoningEffort: string;
 }
 
 export type TaskType = 'summary' | 'resummary';
@@ -111,8 +119,6 @@ export interface VectorSettings {
   rerank: VectorEndpoint;
   /** 查询重写端点;url 留空复用 embedding */
   queryRewrite: VectorEndpoint;
-  /** 查询重写请求是否置顶注入破限提示词(system;取自「自定义提示词 · 破限」,留空则用内置默认)。默认关。 */
-  queryRewriteJailbreak: boolean;
   /** 查询重写单次最大输出 token(三角色里仅它生成文本;够放 INTENT + 多条 Q 即可,偏小会截断)。默认 8192。 */
   queryRewriteMaxTokens: number;
   /** 召回参数(候选数/阈值/条数) */
@@ -157,16 +163,22 @@ export type Verbosity = 'detailed' | 'concise';
 export interface InjectionSections {
   /** 眼下局势(sceneFocus 互动局势卡) */
   sceneFocus: boolean;
-  /** 主角生活细节(仅控制注入;记录始终开启,无开关——不注入时记多少都不影响正文) */
+  /** 主角及主要角色的生活细节(仅控制注入;记录始终开启,无开关——不注入时记多少都不影响正文) */
   lifeDetails: boolean;
   /** 主角当前状态(性别/年龄/外貌/着装/状态) */
   protagonist: boolean;
   /** NPC 名册(依赖场景信息) */
   npcs: boolean;
+  /** NPC 名册内的五档好感估计(内心好感/外在态度/说明);关闭后名册照发,只是不附带好感。
+   *  适合角色卡自带好感系统、不想两套并行的场合。仅控制注入,记录与页面展示始终开启。 */
+  npcAffinity: boolean;
   /** 物品清单(依赖场景信息) */
   items: boolean;
   /** 场景信息(当前地点+祖先链+其他已知地点);关闭后 NPC/物品随之不注入 */
   scenes: boolean;
+  /** 角色对主角的了解清单。与其他项不同,它同时管「记录」:关掉就连副 API 的规则一起省掉(零 token),已有清单保留。
+   *  不依赖场景注入——在场判定读的是记忆数据,不是注入文本。 */
+  knowledge: boolean;
 }
 
 export interface ApiSettings {
@@ -318,7 +330,6 @@ function defaults(): ApiSettings {
       embedding: { url: 'https://api.siliconflow.cn/v1', key: '', model: 'Qwen/Qwen3-Embedding-8B', timeoutSec: 10, retries: 1 },
       rerank: { url: '', key: '', model: 'Qwen/Qwen3-Reranker-4B', timeoutSec: 20, retries: 1 },
       queryRewrite: { url: '', key: '', model: 'Qwen/Qwen3.5-27B', timeoutSec: 90, retries: 1 },
-      queryRewriteJailbreak: false,
       queryRewriteMaxTokens: 8192,
       recall: {
         injectionDepth: DEFAULT_RECALL_INJECTION_DEPTH,
@@ -334,7 +345,7 @@ function defaults(): ApiSettings {
     assignments: { summary: '', resummary: '' },
     autoSummaryEnabled: true,
     summaryOnlyMode: false,
-    injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, items: true, scenes: true },
+    injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, npcAffinity: true, items: true, scenes: true, knowledge: true },
     keepRecent: 3,
     excludedChars: [],
     excludedWorldNames: [],
@@ -410,8 +421,10 @@ function normalize(raw: unknown): ApiSettings {
     lifeDetails: typeof ri.lifeDetails === 'boolean' ? ri.lifeDetails : true,
     protagonist: typeof ri.protagonist === 'boolean' ? ri.protagonist : true,
     npcs: typeof ri.npcs === 'boolean' ? ri.npcs : true,
+    npcAffinity: typeof ri.npcAffinity === 'boolean' ? ri.npcAffinity : true,
     items: typeof ri.items === 'boolean' ? ri.items : true,
     scenes: typeof ri.scenes === 'boolean' ? ri.scenes : true,
+    knowledge: typeof ri.knowledge === 'boolean' ? ri.knowledge : true,
   };
   // vector 同为嵌套对象(且内含子对象),逐层兜底,老数据缺字段时回退默认。
   // 注:旧结构曾有 vector.channels + {channel,model};扁平化后弃用,逐角色按 url/key/model 兜底,
@@ -432,9 +445,6 @@ function normalize(raw: unknown): ApiSettings {
     Number.isFinite(merged.vector.recall.minAiFloors) && merged.vector.recall.minAiFloors >= 0
       ? Math.floor(merged.vector.recall.minAiFloors)
       : 0;
-  // 查询重写破限开关:布尔,缺失(老数据无此键)回退 false(默认不注入)
-  merged.vector.queryRewriteJailbreak =
-    typeof merged.vector.queryRewriteJailbreak === 'boolean' ? merged.vector.queryRewriteJailbreak : false;
   // 查询重写最大输出 token:正整数,下限 256(太小会截断 INTENT/Q),缺失/非法回退默认 8192
   merged.vector.queryRewriteMaxTokens =
     Number.isFinite(merged.vector.queryRewriteMaxTokens) && merged.vector.queryRewriteMaxTokens >= 256
@@ -551,10 +561,11 @@ function normalizeChannel(c: Partial<ApiChannel>): ApiChannel {
         ? Math.floor(c.timeoutSec)
         : 180,
     stream: typeof c.stream === 'boolean' ? c.stream : false,
-    prefill: typeof c.prefill === 'boolean' ? c.prefill : true, // 后加字段:老数据默认开(保持原行为)
     excludeParams: Array.isArray(c.excludeParams)
       ? c.excludeParams.filter((x): x is string => typeof x === 'string')
       : [],
+    // 后加字段:老渠道无此键 → 空串(auto,不发参数),行为与加字段前完全一致
+    reasoningEffort: typeof c.reasoningEffort === 'string' ? c.reasoningEffort.trim() : '',
   };
 }
 
@@ -921,8 +932,8 @@ export function newChannel(): ApiChannel {
     maxTokens: 65535,
     timeoutSec: 180,
     stream: false,
-    prefill: true,
     excludeParams: [],
+    reasoningEffort: '',
   };
 }
 

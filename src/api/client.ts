@@ -9,7 +9,7 @@ import type { ApiChannel } from './settings';
  * 因此没有浏览器 CORS 问题,也无需把密钥存进 ST 的 secrets。
  */
 
-const GENERATE_URL = '/api/backends/chat-completions/generate';
+export const GENERATE_URL = '/api/backends/chat-completions/generate';
 const DEFAULT_TIMEOUT_SEC = 180;
 
 export interface ChatMsg {
@@ -96,6 +96,87 @@ export async function requestCompletion(
   return requestCompletionAtUrl(channel, messages, normalizeUrl(channel.url), opts);
 }
 
+/**
+ * 构造发给 ST 代理的请求体(纯函数,便于测两条分支的产物)。
+ *
+ * 两条分支,按渠道有没有设思考强度二选一:
+ *
+ * ① 未设(reasoningEffort 为空 = auto):走 `chat_completion_source: 'openai'`,
+ *    与加本功能之前**逐字节一致**——存量用户零变化。
+ *
+ * ② 已设:走 `'custom'`。因为 ST 代理对 openai 源的 reasoning_effort 卡**模型名白名单**
+ *    (src/constants.js 的 OPENAI_REASONING_EFFORT_MODELS,精确匹配 o1/o3/gpt-5 那批),
+ *    模型名对不上就静默丢弃、还照样返回 200(实测确认),用户设了却无效且看不出来。
+ *    custom 源的 custom_include_body 由服务端 mergeObjectWithYaml 直接并进上游请求体,
+ *    不过任何白名单,任意字段/嵌套对象都能透传。
+ *
+ * 两条路都仍然走 ST 服务端转发(同一个 /generate 端点),没有浏览器直连,
+ * 因此 CORS、密钥不落浏览器、SSE 转发等性质完全不变。
+ *
+ * custom 源的两个坑(都已规避):
+ * - 它**不读 proxy_password**,只读 ST 自己存的 Custom 密钥,所以 key 必须靠
+ *   custom_include_headers 注入 Authorization(服务端 `...headers` 排在默认
+ *   Authorization 之后,覆盖成立);
+ * - custom_include_* 是 YAML 字符串且**解析失败会静默忽略**(util.js 的 catch 是空的)。
+ *   key 里带 `:` `#` `{` 或以 `*` 开头都会让 YAML 解析炸 → header 没注入 →
+ *   退回用 ST 的 Custom 密钥,可能把用户另一个服务商的 key 发到本端点。
+ *   故一律用 JSON.stringify 生成(YAML 是 JSON 的超集),转义交给它,不手拼。
+ *
+ * 另:请求体固定带 `tool_choice: 'none'`,这是给第三方 fetch 拦截器的声明式放行握手。
+ * 酒馆助手预设脚本(如 Kemini Dramatron 面板)可能 monkey-patch `window.parent.fetch`,
+ * 拦截所有 `/api/backends/…/generate` 请求并塞入合成工具 + 控制消息,把摘要劫持成
+ * 工具调用(实测拖慢数倍)。这类拦截器普遍支持「调用方自带 tool_choice 就放行」
+ * (Dramatron 的 callerControlsTools 对 'none' 明确 bypass),所以我们主动声明不用工具。
+ * 对上游无影响:ST 服务端只在 tools 为非空数组时才转发 tool_choice
+ * (src/endpoints/backends/chat-completions.js),本函数从不发 tools,该字段到不了服务商。
+ *
+ * (与柏宝绘 src/api/client.ts 的同名函数同源,行为保持一致。)
+ */
+export function buildRequestBody(
+  channel: ApiChannel,
+  messages: ChatMsg[],
+  reverseProxy: string,
+  stream: boolean,
+): Record<string, unknown> {
+  const effort = channel.reasoningEffort?.trim() ?? '';
+  const common = {
+    model: channel.model,
+    messages,
+    temperature: channel.temperature ?? 1.0,
+    max_tokens: channel.maxTokens ?? 65535,
+    stream,
+    // 不用工具:见函数头注释,防第三方 fetch 拦截器把摘要改写成工具调用
+    tool_choice: 'none',
+    // 静默:不影响主对话状态
+    presence_penalty: 0,
+    frequency_penalty: 0,
+  };
+
+  const body: Record<string, unknown> = effort
+    ? {
+        chat_completion_source: 'custom',
+        custom_url: reverseProxy,
+        custom_include_headers: JSON.stringify({ Authorization: `Bearer ${channel.key || ''}` }),
+        custom_include_body: JSON.stringify({ reasoning_effort: effort }),
+        ...common,
+      }
+    : {
+        chat_completion_source: 'openai',
+        reverse_proxy: reverseProxy,
+        proxy_password: channel.key || '',
+        ...common,
+      };
+
+  // 排除参数:把用户指定的字段从 body 删掉,规避不接受这些参数的兼容端点报错。
+  // 注:固定路由字段(chat_completion_source/reverse_proxy 等)不应被删,但全凭用户填写,
+  // 这里只做忠实剔除——文案会提示填采样参数名(temperature/max_tokens/...)。
+  for (const p of channel.excludeParams ?? []) {
+    const key = p.trim();
+    if (key) delete body[key];
+  }
+  return body;
+}
+
 async function requestCompletionAtUrl(
   channel: ApiChannel,
   messages: ChatMsg[],
@@ -107,34 +188,7 @@ async function requestCompletionAtUrl(
   if (!channel.url || !channel.model) throw new ApiError('Kênh API phụ chưa cấu hình đầy đủ (thiếu url hoặc model)');
 
   const stream = channel.stream ?? false;
-  // 预填充开关(默认开):关闭时丢掉末尾那条 assistant 预填充消息。
-  // 摘要/批量请求会在末尾追加一条 assistant 预填充引导思维链;对不支持预填充(不续写)的端点
-  // 形同浪费、个别端点还要求「最后一条须为 user」。关掉只是不发它,思维链引导仍由 system 清单承担。
-  const outMessages =
-    channel.prefill === false && messages[messages.length - 1]?.role === 'assistant'
-      ? messages.slice(0, -1)
-      : messages;
-  const body: Record<string, unknown> = {
-    chat_completion_source: 'openai',
-    reverse_proxy: reverseProxy,
-    proxy_password: channel.key || '',
-    model: channel.model,
-    messages: outMessages,
-    temperature: channel.temperature ?? 1.0,
-    max_tokens: channel.maxTokens ?? 65535,
-    stream,
-    // 静默:不影响主对话状态
-    presence_penalty: 0,
-    frequency_penalty: 0,
-  };
-
-  // 排除参数:把用户指定的字段从 body 删掉,规避不接受这些参数的兼容端点报错。
-  // 注:固定路由字段(chat_completion_source/reverse_proxy 等)不应被删,但全凭用户填写,
-  // 这里只做忠实剔除——文案会提示填采样参数名(temperature/max_tokens/...)。
-  for (const p of channel.excludeParams ?? []) {
-    const key = p.trim();
-    if (key) delete body[key];
-  }
+  const body = buildRequestBody(channel, messages, reverseProxy, stream);
 
   const timeoutSec = validTimeoutSec(channel.timeoutSec);
   return withTimeout(timeoutSec, opts.signal, 'Yêu cầu API phụ', async signal => {
@@ -235,6 +289,9 @@ export function mainApiAvailable(): boolean {
  * 用「当前主 API」(主界面正在用的聊天补全/文本补全设置)发一次补全。
  * 走 ST 的 generateRaw:只发我们给的这几条消息,不带聊天历史/角色卡;无需连接档。
  * quiet 类型内部强制非流式,返回清洗后的整段文本;失败抛 ApiError。
+ *
+ * ⚠️ 这条路径的请求体由 ST 构造,带不上 `tool_choice: 'none'`,第三方 fetch 拦截器
+ * (如防截断脚本)仍可能改写它。摘要/重摘要尽量指派副 API 渠道,走 buildRequestBody 那条路。
  */
 export async function requestViaMainApi(messages: ChatMsg[], _opts: RequestOptions = {}): Promise<string> {
   const ctx = getContext();

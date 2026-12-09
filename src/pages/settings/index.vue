@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import BbsSelect from '@/components/BbsSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
-import { apiSettings, newChannel, resolveVectorModel, sanitizeTagName, type ApiChannel } from '@/api/settings';
+import { apiSettings, newChannel, resolveVectorModel, sanitizeTagName, type ApiChannel, type Verbosity } from '@/api/settings';
 import { getContext } from '@/st/context';
 import {
   JAILBREAK_PROMPT,
@@ -34,6 +35,32 @@ const navOptions: { value: NavPosition; label: string }[] = [
   { value: 'top', label: 'Trên cùng' },
   { value: 'bottom', label: 'Dưới cùng' },
 ];
+
+/**
+ * 思考强度候选:各家取值的并集,**不是**某一家的官方列表。
+ * auto 是显式选项(值为空串 = 不发送该参数),不是「留空」。
+ * 取值不做校验,原样发给端点(见 ApiChannel.reasoningEffort)。
+ */
+const REASONING_EFFORT_OPTIONS = [
+  { value: '', label: 'auto' },
+  { value: 'minimal', label: 'minimal' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'max', label: 'max' },
+];
+
+const VERBOSITY_OPTIONS: { value: Verbosity; label: string }[] = [
+  { value: 'detailed', label: 'Chi tiết' },
+  { value: 'concise', label: 'Ngắn gọn' },
+];
+
+/** 任务指派下拉:空串 = 跟随主 API,其余为副渠道 id(未命名渠道给个占位名,免空白选项) */
+const channelOptions = computed(() => [
+  { value: '', label: 'Theo API chính' },
+  ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || 'Kênh chưa đặt tên' })),
+]);
 
 /* —— 悬浮球自定义图标:选图 → 压缩上传到 ST 服务器 → 存路径串(跨设备同步) —— */
 const orbFileInput = ref<HTMLInputElement | null>(null);
@@ -455,7 +482,7 @@ async function runCarryover() {
   }
 }
 
-/* —— 从旧版 Horae 迁移 —— */
+/* —— 从 Horae 迁移 —— */
 const migrating = ref(false);
 const migrateMsg = ref('');
 const migrateConfirmOpen = ref(false);
@@ -874,22 +901,16 @@ function exportPublicApiDocument() {
       <Collapsible title="API phụ" :open="false">
         <!-- 任务指派 -->
         <div class="bbs-field bbs-assign">
-          <label class="bbs-assign-row">
+          <div class="bbs-assign-row">
             <span class="bbs-field-label">Tóm tắt dùng</span>
-            <select v-model="apiSettings.assignments.summary" class="bbs-input bbs-select">
-              <option value="">Theo API chính</option>
-              <option v-for="c in apiSettings.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
-            </select>
-          </label>
-          <label class="bbs-assign-row">
+            <BbsSelect v-model="apiSettings.assignments.summary" :options="channelOptions" class="bbs-assign-select" aria-label="Kênh dùng cho tóm tắt" />
+          </div>
+          <div class="bbs-assign-row">
             <span class="bbs-field-label">Tổng kết dùng</span>
-            <select v-model="apiSettings.assignments.resummary" class="bbs-input bbs-select">
-              <option value="">Theo API chính</option>
-              <option v-for="c in apiSettings.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
-            </select>
-          </label>
+            <BbsSelect v-model="apiSettings.assignments.resummary" :options="channelOptions" class="bbs-assign-select" aria-label="Kênh dùng cho tổng kết" />
+          </div>
         </div>
-        <p class="bbs-field-hint">Khi không chỉ định kênh thì dùng theo API chính: mượn thẳng API mà giao diện chính của bạn đang dùng (chat completion/text completion) để chạy tóm tắt, không cần cấu hình gì thêm. Muốn dùng mô hình khác thì tạo kênh phụ ở dưới rồi chỉ định.</p>
+        <p class="bbs-field-hint">Khuyên dùng DeepSeek hoặc Doubao, không khuyên dùng Gemini (lớp kiểm duyệt quá dày)</p>
 
         <hr class="bbs-rule" />
 
@@ -919,13 +940,10 @@ function exportPublicApiDocument() {
           <input v-model="apiSettings.autoSummaryEnabled" type="checkbox" class="bbs-checkbox" />
         </label>
         <p class="bbs-field-hint">Bật lên thì tự động tóm tắt và ẩn các tầng cũ, đồng thời bật nhãn thời gian trong chính văn (mốc thời gian cốt truyện) và chặn khi tồn đọng (khi bỏ sót tóm tắt thì chặn gửi và nhắc bổ sung).</p>
-        <label class="bbs-num-row">
+        <div class="bbs-num-row">
           <span class="bbs-field-label">Mức số chữ</span>
-          <select v-model="apiSettings.verbosity" class="bbs-input bbs-select bbs-select-narrow">
-            <option value="detailed">Chi tiết</option>
-            <option value="concise">Ngắn gọn</option>
-          </select>
-        </label>
+          <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="Mức số chữ" />
+        </div>
         <p class="bbs-field-hint">Chỉnh số chữ mục tiêu của tóm tắt/tổng kết/tổng kết cấp hai chỉ bằng một nhấn. Chi tiết = đầy đủ thông tin (tóm tắt 150-300, tổng kết 300-500 chữ); Ngắn gọn = tiết kiệm token (tóm tắt 80-150, tổng kết 150-300 chữ). Chỉ ảnh hưởng tới prompt có sẵn, không ảnh hưởng mẫu tùy chỉnh.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Số tin nhắn AI gần nhất giữ lại</span>
@@ -996,7 +1014,7 @@ function exportPublicApiDocument() {
           <span class="bbs-field-label">Hồ sơ đời sống</span>
           <input v-model="apiSettings.injection.lifeDetails" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
         </label>
-        <p class="bbs-field-hint">Công tắc chèn chi tiết đời sống của nhân vật chính. Việc ghi chép luôn bật (AI vẫn tích lũy hồ sơ như thường, quản lý ở trang Nhân vật); tắt đi chỉ là không gửi cho mô hình chính nữa, bật lại là chèn tiếp.</p>
+        <p class="bbs-field-hint">Điều khiển việc chèn hồ sơ đời sống của nhân vật chính và nhân vật trọng yếu. Việc ghi chép luôn bật (AI vẫn tích lũy hồ sơ như thường, có thể quản lý ở trang Nhân vật); tắt đi chỉ là không gửi cho mô hình chính nữa, bật lại là khôi phục việc chèn.</p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">Thông tin nhân vật chính</span>
@@ -1015,6 +1033,19 @@ function exportPublicApiDocument() {
           <input v-model="apiSettings.injection.npcs" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
         </label>
         <p class="bbs-field-hint">Nhân vật có mặt thì gửi đầy đủ, cùng khu vực thì gửi rút gọn, không có mặt thì chỉ gửi tên và thân phận; phụ thuộc thông tin bối cảnh.</p>
+
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">Ước tính thiện cảm của nhân vật</span>
+          <input v-model="apiSettings.injection.npcAffinity" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.npcs" />
+        </label>
+        <p class="bbs-field-hint">Ước tính thiện cảm năm mức trong danh sách NPC (thiện cảm nội tâm / thái độ bên ngoài / ghi chú). Việc ghi chép và hiển thị ở trang Nhân vật luôn bật; tắt đi thì danh sách vẫn gửi, chỉ là không kèm thiện cảm — hợp khi thẻ nhân vật đã có hệ thống thiện cảm riêng, không muốn chạy song song hai hệ thống.</p>
+
+        <!-- 不随「仅注入摘要」禁用:此开关同时管记录 -->
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">Hiểu biết của nhân vật về nhân vật chính</span>
+          <input v-model="apiSettings.injection.knowledge" type="checkbox" class="bbs-checkbox" />
+        </label>
+        <p class="bbs-field-hint">Ghi lại những điều mỗi nhân vật biết (hoặc tưởng là biết) về nhân vật chính, gửi kèm cho nhân vật trọng yếu và nhân vật có mặt; chuyện riêng chưa từng ghi, cốt truyện cũng chưa nói tới (thân thế, trải nghiệm, bí mật, sở thích, tên) thì mặc định nhân vật đó không biết, tránh việc nhân vật dựa vào thiết lập / World Info mà biết tuốt về nhân vật chính. Thẻ của nhân vật có ghi chép sẽ hiện hai mục gần nhất, nhấn vào hoặc nhấn nút bóng đèn để xem và sửa. Tắt đi thì không ghi cũng không gửi nữa, danh sách đã có vẫn được giữ. Mục này độc lập với 「Danh sách NPC」: khi chỉ tắt danh sách, phần này vẫn mang theo tên của nhân vật trọng yếu / nhân vật có mặt.</p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">Thông tin vật phẩm</span>
@@ -1304,21 +1335,6 @@ function exportPublicApiDocument() {
             </label>
           </div>
 
-          <!-- 破限:仅 Query 重写(三角色里只有它生成文本)。 -->
-          <template v-if="role.key === 'queryRewrite'">
-            <label class="bbs-switch-row">
-              <span class="bbs-field-label">Bật phá giới hạn</span>
-              <input
-                v-model="apiSettings.vector.queryRewriteJailbreak"
-                type="checkbox"
-                class="bbs-checkbox"
-                :disabled="!apiSettings.vector.enabled"
-              />
-            </label>
-            <p class="bbs-field-hint">
-              Khi dùng các mô hình như Gemini làm mô hình viết lại, hãy bật tùy chọn này và đổi Token tối đa thành 65535.
-            </p>
-          </template>
           </div>
             </div>
           </div>
@@ -1567,8 +1583,8 @@ function exportPublicApiDocument() {
         <p v-if="carryMsg" class="bbs-field-hint">{{ carryMsg }}</p>
       </Collapsible>
 
-      <!-- 从旧版 Horae 迁移 -->
-      <Collapsible title="Di chuyển từ Horae bản cũ" :open="false">
+      <!-- 从 Horae 迁移 -->
+      <Collapsible title="Di chuyển từ Horae" :open="false">
         <p class="bbs-field-hint">
           Chuyển tóm tắt, vật phẩm, kế hoạch của Horae bản cũ trong cuộc trò chuyện này sang đây. Mỗi cuộc trò chuyện cần chuyển thì nhấn một lần, dữ liệu gốc của Horae không bị đụng tới.
         </p>
@@ -1642,7 +1658,7 @@ function exportPublicApiDocument() {
     </ConfirmDialog>
     <ConfirmDialog
       v-model:open="migrateConfirmOpen"
-      title="Di chuyển từ Horae bản cũ"
+      title="Di chuyển từ Horae"
       confirm-text="Bắt đầu di chuyển"
       @confirm="runMigrate"
     >
@@ -1737,16 +1753,22 @@ function exportPublicApiDocument() {
             <span>Thời gian chờ (giây)</span>
             <input v-model.number="editingChannel.timeoutSec" class="bbs-input" type="number" step="10" min="1" />
           </label>
+          <!-- 思考强度:自绘下拉(跟随主题;原生 select 的弹出层由系统渲染,主题管不到)。
+               auto 是显式选项,值为空串 = 不发送该参数 -->
+          <div class="bbs-mini-field">
+            <span>Cường độ suy nghĩ</span>
+            <BbsSelect
+              v-model="editingChannel.reasoningEffort"
+              :options="REASONING_EFFORT_OPTIONS"
+              aria-label="Cường độ suy nghĩ"
+            />
+          </div>
         </div>
+        <span class="bbs-field-hint">Không biết chọn cường độ suy nghĩ nào thì chọn auto; dòng DeepSeek khuyên dùng max</span>
         <label class="bbs-switch-row">
           <span class="bbs-modal-label">Truyền theo luồng</span>
           <input v-model="editingChannel.stream" type="checkbox" class="bbs-checkbox" />
         </label>
-        <label class="bbs-switch-row">
-          <span class="bbs-modal-label">Gửi prefill</span>
-          <input v-model="editingChannel.prefill" type="checkbox" class="bbs-checkbox" />
-        </label>
-        <span class="bbs-field-hint">Mặc định bật. Nếu thông báo lỗi của API phụ có chữ prefill thì chỉ cần tắt đi.</span>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Tham số loại trừ</span>
           <input
@@ -2143,17 +2165,15 @@ function exportPublicApiDocument() {
   justify-content: space-between;
   gap: 12px;
 }
-.bbs-select {
-  max-width: 60%;
+/* 指派下拉:占右半区(渠道名可能长,给足宽度再截断),小一号字与其它设置行一致。
+   带上父级选择器是为了压过 BbsSelect 根节点自带的 width:100%——两者同特异度时靠
+   样式表先后决定胜负,那取决于打包顺序,不可靠 */
+.bbs-assign-row .bbs-assign-select {
+  flex: 0 1 60%;
+  min-width: 0;
+}
+.bbs-assign-select :deep(.bbs-select-trigger) {
   font-size: 12px;
-  /* 去掉原生右侧大留白的下拉箭头,换一枚紧贴文字的自绘小三角(右内边距随之收紧) */
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 26px;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9.5 12 15.5 18 9.5'/></svg>");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  background-size: 14px;
 }
 /* —— 模型可搜索 combobox —— */
 .bbs-combo {
@@ -2385,7 +2405,8 @@ function exportPublicApiDocument() {
   border-color: var(--bbs-accent);
 }
 .bbs-channel-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
   gap: 10px;
 }
 .bbs-mini-field {
@@ -2455,11 +2476,15 @@ function exportPublicApiDocument() {
 .bbs-vec-io + .bbs-switch-row {
   margin-top: 6px;
 }
-/* 短选项下拉(如字数档位):贴合文字的窄宽,和右侧数字框对齐,不再撑满半行 */
-.bbs-select-narrow {
+/* 短选项下拉(如字数档位):贴合文字的窄宽,和右侧数字框对齐,不再撑满半行。
+   同上,带父级压过组件根的 width:100% */
+.bbs-num-row .bbs-select-narrow {
   width: auto;
   min-width: 65px;
   max-width: 150px;
+}
+.bbs-select-narrow :deep(.bbs-select-trigger) {
+  font-size: 12px;
 }
 
 /* —— 总开关主控卡 —— */
@@ -3114,6 +3139,10 @@ function exportPublicApiDocument() {
 
 /* ============ 移动端:折叠区内部正文整体收一号,与窄屏标题节奏统一 ============ */
 @media (max-width: 640px) {
+  /* 渠道参数四连:窄屏一行四个每个只剩几十 px,落成 2×2 */
+  .bbs-channel-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .bbs-field-label,
   .bbs-channel-item-name {
     font-size: 13px;

@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { apiSettings } from '@/api/settings';
 import Icon from '@/components/Icon.vue';
+import BbsSelect from '@/components/BbsSelect.vue';
+import { fmtLifeDetail, lifeDetailSubject } from '@/memory/lifeDetails';
+import { NPC_AFFINITY_FIELDS, affinityLevelFromInput, fmtNpcAffinity } from '@/memory/npcRelations';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import SummaryOnlyNotice from '@/components/SummaryOnlyNotice.vue';
-import { classifyNpcPresence, editNpc, removeNpc, setNpcFollow, setNpcImportant, setProtagonist, upsertNpc, addLifeDetail, removeLifeDetail, updateLifeDetail } from '@/memory/apply';
+import { classifyNpcPresence, editNpc, removeNpc, setNpcFollow, setNpcImportant, setProtagonist, upsertNpc, addLifeDetail, removeLifeDetail, updateLifeDetail, addKnowledge, removeKnowledge, updateKnowledge } from '@/memory/apply';
+import { knowledgeOf, sameKnowledge } from '@/memory/knowledge';
 import { derivedMeta, memory } from '@/memory/store';
 import { ageDisplay } from '@/memory/timeRel';
-import type { MemLifeDetail, MemNpc } from '@/memory/types';
+import type { MemKnowledge, MemLifeDetail, MemNpc } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
 import { computed, nextTick, ref } from 'vue';
@@ -128,12 +132,18 @@ function removeDetail(d: MemLifeDetail) {
 }
 
 /* 生活细节 添加/编辑弹窗 */
-const detailEditing = ref<{ id: string | null; text: string; topics: string; anchors: string; until: string } | null>(null);
+const detailEditing = ref<{ id: string | null; subject: string; text: string; topics: string; anchors: string; until: string } | null>(null);
+const detailSubjectOptions = computed(() => [
+  { value: 'user', label: `Nhân vật chính · ${protagonistName.value}` },
+  // 保留已删除/改名角色的历史归属选项,打开编辑不能悄悄改成 user。
+  ...[...new Set([...memory.npcs.map(n => n.name), ...memory.lifeDetails.map(lifeDetailSubject)])]
+    .filter(name => name !== 'user').map(name => ({ value: name, label: name })),
+]);
 function openDetailComposer() {
-  detailEditing.value = { id: null, text: '', topics: '', anchors: '', until: '' };
+  detailEditing.value = { id: null, subject: 'user', text: '', topics: '', anchors: '', until: '' };
 }
 function openDetailEdit(d: MemLifeDetail) {
-  detailEditing.value = { id: d.id, text: d.text, topics: d.topics.join('/'), anchors: d.anchors.join('/'), until: d.until ?? '' };
+  detailEditing.value = { id: d.id, subject: lifeDetailSubject(d), text: d.text, topics: d.topics.join('/'), anchors: d.anchors.join('/'), until: d.until ?? '' };
 }
 function cancelDetailEdit() {
   detailEditing.value = null;
@@ -145,8 +155,8 @@ function saveDetailEdit() {
   const anchors = e.anchors.split(/[\/、,，]/).map(s => s.trim()).filter(Boolean).slice(0, 5);
   const until = e.until.trim();
   const ok = e.id
-    ? updateLifeDetail(e.id, { text: e.text.trim(), topics, anchors, until })
-    : addLifeDetail({ text: e.text.trim(), topics, anchors, until: until || undefined });
+    ? updateLifeDetail(e.id, { subject: e.subject, text: e.text.trim(), topics, anchors, until })
+    : addLifeDetail({ subject: e.subject, text: e.text.trim(), topics, anchors, until: until || undefined });
   if (ok) detailEditing.value = null;
 }
 
@@ -207,6 +217,9 @@ interface NpcDraft {
   gender: string;
   age: string;
   relation: string;
+  affinityInner: string;
+  affinityOuter: string;
+  affinityNote: string;
   ties: string;
   title: string;
   personality: string;
@@ -218,7 +231,7 @@ interface NpcDraft {
   location: string;
 }
 function emptyDraft(): NpcDraft {
-  return { name: '', gender: '', age: '', relation: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
+  return { name: '', gender: '', age: '', relation: '', affinityInner: '', affinityOuter: '', affinityNote: '', ties: '', title: '', personality: '', desc: '', outfit: '', condition: '', important: false, follow: false, location: memory.state.location || '' };
 }
 const draft = ref<NpcDraft>(emptyDraft());
 
@@ -239,6 +252,9 @@ function addNpc() {
     gender: d.gender,
     age: d.age,
     relation: d.relation,
+    affinityInner: affinityLevelFromInput(d.affinityInner),
+    affinityOuter: affinityLevelFromInput(d.affinityOuter),
+    affinityNote: d.affinityNote,
     ties: d.ties,
     title: d.title,
     personality: d.personality,
@@ -266,6 +282,9 @@ function openEdit(npc: MemNpc) {
     gender: npc.gender ?? '',
     age: npc.age ?? '',
     relation: npc.relation ?? '',
+    affinityInner: npc.affinityInner == null ? '' : String(npc.affinityInner),
+    affinityOuter: npc.affinityOuter == null ? '' : String(npc.affinityOuter),
+    affinityNote: npc.affinityNote ?? '',
     ties: npc.ties ?? '',
     title: npc.title ?? '',
     personality: npc.personality ?? '',
@@ -288,6 +307,9 @@ function saveEdit() {
     gender: e.gender,
     age: e.age,
     relation: e.relation,
+    affinityInner: affinityLevelFromInput(e.affinityInner),
+    affinityOuter: affinityLevelFromInput(e.affinityOuter),
+    affinityNote: e.affinityNote,
     ties: e.ties,
     title: e.title,
     personality: e.personality,
@@ -306,6 +328,67 @@ const removing = ref<MemNpc | null>(null);
 function confirmRemove() {
   if (removing.value) removeNpc(removing.value.name);
   removing.value = null;
+}
+
+/* —— 了解清单:角色知道/以为的主角的事(没记的私事 = 该角色不知道) —— */
+function knowCount(n: MemNpc): number {
+  return knowledgeOf(memory.knowledge, n.name).length;
+}
+function knowTitle(n: MemNpc): string {
+  const c = knowCount(n);
+  return `Hiểu biết của ${n.name} về nhân vật chính · ${c ? `${c} mục` : 'chưa có ghi chép'}`;
+}
+/** 卡片预览:最近两条、新的在前——行宽不够要截断时,先保住最新的认知 */
+function knowPreview(n: MemNpc): string {
+  return knowledgeOf(memory.knowledge, n.name).slice(-2).reverse().map(k => k.text).join(' / ');
+}
+const knowFor = ref<string | null>(null);
+const knowList = computed(() => (knowFor.value ? knowledgeOf(memory.knowledge, knowFor.value) : []));
+const knowDraft = ref('');
+const knowEditing = ref<{ id: string; text: string } | null>(null);
+function openKnow(n: MemNpc) {
+  knowFor.value = n.name;
+  knowDraft.value = '';
+  knowEditing.value = null;
+}
+function closeKnow() {
+  knowFor.value = null;
+  knowEditing.value = null;
+}
+// 同义条目重放时会被去重:先挡下,免得「点了保存却没变化/条目消失」
+function knowDuplicated(text: string, exceptId?: string): boolean {
+  const who = knowFor.value ?? '';
+  return knowList.value.some(k => k.id !== exceptId && sameKnowledge(k, { subject: who, text }));
+}
+function addKnow() {
+  const text = knowDraft.value.trim();
+  if (!knowFor.value || !text) return;
+  if (knowDuplicated(text)) {
+    toast('Đã có mục giống hệt', 'warning');
+    return;
+  }
+  if (addKnowledge(knowFor.value, text)) knowDraft.value = '';
+}
+function startKnowEdit(k: MemKnowledge) {
+  knowEditing.value = { id: k.id, text: k.text };
+}
+function saveKnowEdit() {
+  const e = knowEditing.value;
+  if (!e) return;
+  const text = e.text.trim();
+  if (text === knowList.value.find(k => k.id === e.id)?.text) {
+    knowEditing.value = null;
+    return;
+  }
+  if (knowDuplicated(text, e.id)) {
+    toast('Đã có mục giống hệt', 'warning');
+    return;
+  }
+  if (updateKnowledge(e.id, text)) knowEditing.value = null;
+}
+function deleteKnow(k: MemKnowledge) {
+  if (knowEditing.value?.id === k.id) knowEditing.value = null;
+  removeKnowledge(k.id);
 }
 </script>
 
@@ -327,7 +410,7 @@ function confirmRemove() {
 
     <hr class="bbs-rule" />
 
-    <!-- ===== 生活小档案:主角的偏好/习惯/近期状态(三投放层)。置于主角卡之上且可折叠,不打断下方角色卡流 ===== -->
+    <!-- ===== 生活小档案:主角与主要角色的偏好/习惯/近期状态(三投放层)。置于主角卡之上且可折叠,不打断下方角色卡流 ===== -->
     <div class="bbs-protagonist-section">
       <div class="bbs-npc-grouphead">
         <button
@@ -360,7 +443,7 @@ function confirmRemove() {
           <div v-if="lifeList.length" class="bbs-life-group">
             <article v-for="d in lifeList" :key="d.id" class="bbs-life" :class="`is-${d.tier}`">
               <div class="bbs-life-main">
-                <p class="bbs-life-text">{{ d.text }}</p>
+                <p class="bbs-life-text">{{ fmtLifeDetail(d, protagonistName) }}</p>
                 <div v-if="d.topics.length || d.until" class="bbs-life-meta">
                   <span v-if="d.topics.length" class="bbs-life-tag">{{ d.topics.join(' / ') }}</span>
                   <span v-if="d.until" class="bbs-life-until">đến {{ d.until }}</span>
@@ -389,7 +472,7 @@ function confirmRemove() {
               </span>
             </article>
           </div>
-          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">Chưa có chi tiết đời sống nào. Khi nhân vật chính nói rõ sở thích/thói quen/tình hình gần đây thì tóm tắt sẽ ghi lại (chỉ ghi những gì đã nói rõ), bạn cũng có thể tự thêm.</p>
+          <p v-if="!memory.lifeDetails.length" class="bbs-npc-mainhint">Chưa có chi tiết đời sống nào. Tóm tắt sẽ ghi lại sở thích, thói quen và tình trạng gần đây mà nhân vật chính và nhân vật trọng yếu đã nói rõ / chính văn đã hé lộ, mỗi mục ghi rõ thuộc về ai; cũng có thể thêm thủ công hoặc sửa người sở hữu.</p>
         </div>
       </div>
     </div>
@@ -446,20 +529,24 @@ function confirmRemove() {
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
-                <span v-if="n.title" class="bbs-npc-flag">{{ n.title }}</span>
                 <span class="bbs-npc-acts">
                   <button class="bbs-item-act bbs-npc-star active" type="button" title="Nhân vật trọng yếu · nhấn để bỏ" @click="toggleImportant(n)"><Icon name="star" /></button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.relation || n.outfit || n.condition || n.follow || n.location" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.outfit || n.condition || n.follow || n.location || knowCount(n)" class="bbs-npc-fields">
+                <div v-if="n.title" class="bbs-npc-field f-title"><dt>Thân phận</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>Quan hệ</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="Ước tính thiện cảm nội tâm và thái độ bên ngoài đối với nhân vật chính">Thiện cảm</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
+                <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
+                  <dt>Ở đâu</dt>
+                  <dd :class="{ 'is-follow': n.follow }">{{ n.follow ? 'Đi cùng nhân vật chính' : n.location }}</dd>
+                </div>
                 <div v-if="n.outfit" class="bbs-npc-field f-outfit"><dt>Trang phục</dt><dd>{{ n.outfit }}</dd></div>
                 <div v-if="n.condition" class="bbs-npc-field f-cond"><dt>Trạng thái</dt><dd>{{ n.condition }}</dd></div>
-                <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
-                  <dt>Đang ở</dt><dd>{{ n.follow ? 'Đi cùng nhân vật chính' : n.location }}</dd>
-                </div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>Hiểu biết</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} mục</span></dd></div>
               </dl>
               <p v-else class="bbs-npc-mainhint">Chưa có ghi chép trạng thái —— vào phần sửa để bổ sung trang phục / trạng thái / nơi ở hiện tại.</p>
             </div>
@@ -482,8 +569,6 @@ function confirmRemove() {
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
-                <span v-if="n.follow" class="bbs-npc-flag is-follow"><Icon name="pin" />Đồng hành</span>
-                <span v-else-if="n.location" class="bbs-npc-flag"><Icon name="scenes" />{{ n.location }}</span>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -502,18 +587,25 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation || n.ties || n.personality || n.desc || n.outfit || n.condition" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.ties || n.personality || n.desc || n.outfit || n.condition || n.follow || n.location || knowCount(n)" class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>Thân phận</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>Quan hệ</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="Ước tính thiện cảm nội tâm và thái độ bên ngoài đối với nhân vật chính">Thiện cảm</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
+                <div v-if="n.follow || n.location" class="bbs-npc-field f-loc">
+                  <dt>Ở đâu</dt>
+                  <dd :class="{ 'is-follow': n.follow }">{{ n.follow ? 'Đi cùng nhân vật chính' : n.location }}</dd>
+                </div>
                 <div v-if="n.outfit" class="bbs-npc-field f-outfit"><dt>Trang phục</dt><dd>{{ n.outfit }}</dd></div>
                 <div v-if="n.condition" class="bbs-npc-field f-cond"><dt>Trạng thái</dt><dd>{{ n.condition }}</dd></div>
                 <div v-if="n.personality" class="bbs-npc-field f-trait"><dt>Tính cách</dt><dd>{{ n.personality }}</dd></div>
                 <div v-if="n.desc" class="bbs-npc-field f-desc"><dt>Ngoại hình</dt><dd>{{ n.desc }}</dd></div>
                 <div v-if="n.ties" class="bbs-npc-field f-ties"><dt>Quan hệ khác</dt><dd>{{ n.ties }}</dd></div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>Hiểu biết</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} mục</span></dd></div>
               </dl>
             </div>
           </article>
@@ -535,7 +627,6 @@ function confirmRemove() {
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
-                <span v-if="n.location" class="bbs-npc-flag"><Icon name="scenes" />{{ n.location }}</span>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -553,14 +644,18 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation || n.personality" class="bbs-npc-fields">
+              <dl v-if="n.title || n.relation || fmtNpcAffinity(n) || n.personality || n.location || knowCount(n)" class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>Thân phận</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>Quan hệ</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="Ước tính thiện cảm nội tâm và thái độ bên ngoài đối với nhân vật chính">Thiện cảm</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
+                <div v-if="n.location" class="bbs-npc-field f-loc"><dt>Ở đâu</dt><dd>{{ n.location }}</dd></div>
                 <div v-if="n.personality" class="bbs-npc-field f-trait"><dt>Tính cách</dt><dd>{{ n.personality }}</dd></div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>Hiểu biết</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} mục</span></dd></div>
               </dl>
             </div>
           </article>
@@ -572,7 +667,7 @@ function confirmRemove() {
         <div class="bbs-npc-grouphead">
           <span class="bbs-npc-grouptag">Không có mặt</span>
           <span class="bbs-npc-grouphint" :class="{ 'is-local-only': apiSettings.summaryOnlyMode }">
-            {{ apiSettings.summaryOnlyMode ? 'Vẫn giữ phân mức danh sách, nhưng không gửi cho AI hội thoại chính' : 'Chỉ gửi tên và thân phận, tiết kiệm token' }}
+            {{ apiSettings.summaryOnlyMode ? 'Vẫn giữ phân hạng trong danh sách, nhưng không gửi cho AI của cuộc trò chuyện chính' : 'Chỉ gửi danh sách tóm lược và mức thiện cảm đã có, tiết kiệm token' }}
           </span>
         </div>
         <div class="bbs-npc-list">
@@ -582,8 +677,6 @@ function confirmRemove() {
                 <span class="bbs-npc-name" :title="n.name">{{ n.name }}</span>
                 <span v-if="n.gender" class="bbs-npc-gender">{{ n.gender }}</span>
                 <span v-if="shownAge(n.age, n.ageTime)" class="bbs-npc-gender" :title="ageTitle(n.age, n.ageTime)">{{ shownAge(n.age, n.ageTime) }}</span>
-                <span v-if="n.location" class="bbs-npc-flag"><Icon name="scenes" />{{ n.location }}</span>
-                <span v-else class="bbs-npc-flag is-nowhere">Không rõ ở đâu</span>
                 <span class="bbs-npc-acts">
                   <button
                     class="bbs-item-act bbs-npc-star"
@@ -601,13 +694,21 @@ function confirmRemove() {
                   >
                     <Icon name="pin" />
                   </button>
+                  <button v-if="apiSettings.injection.knowledge || knowCount(n)" class="bbs-item-act" :class="{ active: knowCount(n) }" type="button" :title="knowTitle(n)" @click="openKnow(n)"><Icon name="bulb" /></button>
                   <button class="bbs-item-act" type="button" title="Sửa" @click="openEdit(n)"><Icon name="edit" /></button>
                   <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="askRemove(n)"><Icon name="trash" /></button>
                 </span>
               </div>
-              <dl v-if="n.title || n.relation" class="bbs-npc-fields">
+              <dl class="bbs-npc-fields">
                 <div v-if="n.title" class="bbs-npc-field f-title"><dt>Thân phận</dt><dd>{{ n.title }}</dd></div>
                 <div v-if="n.relation" class="bbs-npc-field f-rel"><dt>Quan hệ</dt><dd>{{ n.relation }}</dd></div>
+                <div v-if="fmtNpcAffinity(n)" class="bbs-npc-field"><dt title="Ước tính thiện cảm nội tâm và thái độ bên ngoài đối với nhân vật chính">Thiện cảm</dt><dd>{{ fmtNpcAffinity(n) }}</dd></div>
+                <div class="bbs-npc-field f-loc">
+                  <dt>Ở đâu</dt>
+                  <dd v-if="n.location">{{ n.location }}</dd>
+                  <dd v-else class="is-nowhere">Không rõ ở đâu</dd>
+                </div>
+                <div v-if="knowCount(n)" class="bbs-npc-field f-know" :title="knowTitle(n)" @click="openKnow(n)"><dt>Hiểu biết</dt><dd><span class="bbs-npc-know-text">{{ knowPreview(n) }}</span><span class="bbs-npc-know-count">{{ knowCount(n) }} mục</span></dd></div>
               </dl>
             </div>
           </article>
@@ -665,8 +766,12 @@ function confirmRemove() {
           <button class="bbs-item-act" type="button" title="Đóng" @click="cancelDetailEdit"><Icon name="close" /></button>
         </header>
         <label class="bbs-modal-field">
-          <span class="bbs-modal-label">Nội dung chi tiết (sở thích/thói quen/tình trạng gần đây mà nhân vật chính đã nói rõ)</span>
-          <textarea v-model="detailEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: không ăn rau mùi / dạo này đang chạy deadline dự án"></textarea>
+          <span class="bbs-modal-label">Thuộc về nhân vật</span>
+          <BbsSelect v-model="detailEditing.subject" :options="detailSubjectOptions" aria-label="Nhân vật sở hữu chi tiết đời sống" />
+        </label>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">Nội dung chi tiết (sở thích, thói quen hoặc tình trạng gần đây mà người này đã nói rõ / chính văn đã hé lộ)</span>
+          <textarea v-model="detailEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: cho rằng bánh mì mà không có pa-tê thì mất hết linh hồn (tên được hiển thị tự động theo nhân vật sở hữu)"></textarea>
         </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Nhãn chủ đề (tùy chọn, 1-3 nhãn, cách nhau bằng dấu gạch chéo)</span>
@@ -714,6 +819,14 @@ function confirmRemove() {
           <span class="bbs-modal-label">Quan hệ với nhân vật chính (xưng hô trước + một câu thái độ)</span>
           <textarea v-model="draft.relation" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: sư tỷ của nhân vật chính, ngoài lạnh nhạt nhưng ngầm che chở"></textarea>
         </label>
+        <div v-for="f in NPC_AFFINITY_FIELDS" :key="f.key" class="bbs-modal-field">
+          <span class="bbs-modal-label">{{ f.label }} (với {{ protagonistName }})</span>
+          <BbsSelect v-model="draft[f.key]" :options="f.options" :aria-label="f.label" />
+        </div>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">Ghi chú thiện cảm (ước tính định tính, không phải tâm trạng lượt này; chưa rõ không có nghĩa là trung lập)</span>
+          <textarea v-model="draft.affinityNote" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: trong lòng để ý, nhưng quen che giấu bằng vẻ lạnh nhạt; không có căn cứ mới thì giữ nguyên"></textarea>
+        </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Quan hệ với nhân vật khác (chỉ quan hệ dài hạn như huyết thống / hôn nhân / tử thù)</span>
           <textarea v-model="draft.ties" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: cha của Adele; có hiềm khích cũ với thị trưởng"></textarea>
@@ -745,8 +858,8 @@ function confirmRemove() {
           <span class="bbs-modal-label">Bạn đồng hành (di chuyển theo nhân vật chính, luôn có mặt)</span>
         </label>
         <label v-if="!draft.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">Địa điểm đang ở</span>
-          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Khách sạn Quy Nhạn, Vương cung"></textarea>
+          <span class="bbs-modal-label">Địa điểm hiện tại (để trống = không rõ ở đâu, không còn coi là có mặt)</span>
+          <textarea v-model="draft.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: khách điếm Quy Nhạn, hoàng cung; để trống = không rõ ở đâu"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeComposer">Hủy</button>
@@ -782,6 +895,14 @@ function confirmRemove() {
           <span class="bbs-modal-label">Quan hệ với nhân vật chính (xưng hô trước + một câu thái độ)</span>
           <textarea v-model="editing.relation" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: sư tỷ của nhân vật chính, ngoài lạnh nhạt nhưng ngầm che chở"></textarea>
         </label>
+        <div v-for="f in NPC_AFFINITY_FIELDS" :key="f.key" class="bbs-modal-field">
+          <span class="bbs-modal-label">{{ f.label }} (với {{ protagonistName }})</span>
+          <BbsSelect v-model="editing[f.key]" :options="f.options" :aria-label="f.label" />
+        </div>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">Ghi chú thiện cảm (ước tính định tính, không phải tâm trạng lượt này; chưa rõ không có nghĩa là trung lập)</span>
+          <textarea v-model="editing.affinityNote" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: trong lòng để ý, nhưng quen che giấu bằng vẻ lạnh nhạt; không có căn cứ mới thì giữ nguyên"></textarea>
+        </label>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">Quan hệ với nhân vật khác (chỉ quan hệ dài hạn như huyết thống / hôn nhân / tử thù)</span>
           <textarea v-model="editing.ties" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: cha của Adele; có hiềm khích cũ với thị trưởng"></textarea>
@@ -813,12 +934,57 @@ function confirmRemove() {
           <span class="bbs-modal-label">Bạn đồng hành (di chuyển theo nhân vật chính, luôn có mặt)</span>
         </label>
         <label v-if="!editing.follow" class="bbs-modal-field">
-          <span class="bbs-modal-label">Địa điểm đang ở</span>
-          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: Khách sạn Quy Nhạn, Vương cung"></textarea>
+          <span class="bbs-modal-label">Địa điểm hiện tại (để trống = không rõ ở đâu, không còn coi là có mặt)</span>
+          <textarea v-model="editing.location" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" placeholder="Ví dụ: khách điếm Quy Nhạn, hoàng cung; để trống = không rõ ở đâu"></textarea>
         </label>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="cancelEdit">Hủy</button>
           <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!editing.name.trim()" @click="saveEdit">Lưu</button>
+        </footer>
+      </div>
+    </ModalMask>
+
+    <!-- 了解清单弹窗:看/改某角色知道或以为的主角的事 -->
+    <ModalMask :open="!!knowFor" @close="closeKnow">
+      <div v-if="knowFor" class="bbs-modal" role="dialog" aria-modal="true" aria-label="Hiểu biết của nhân vật về nhân vật chính">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">Hiểu biết của {{ knowFor }} về {{ protagonistName }}</span>
+          <button class="bbs-item-act" type="button" title="Đóng" @click="closeKnow"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-know-hint">Chỉ ghi những điều nhân vật này tận tai nghe, tận mắt thấy hoặc nghe người khác kể. Chuyện riêng không được ghi (thân thế, trải nghiệm, bí mật, sở thích, tên) mặc định là nhân vật này không biết; các mục là điều nhân vật tự cho là đúng, bị lừa thì ghi theo nhận thức sau khi bị lừa.</p>
+        <ul v-if="knowList.length" class="bbs-know-list">
+          <li v-for="k in knowList" :key="k.id" class="bbs-know-row">
+            <template v-if="knowEditing?.id === k.id">
+              <textarea v-model="knowEditing.text" v-autosize class="bbs-input bbs-modal-textarea bbs-modal-autogrow" rows="1" aria-label="Sửa mục hiểu biết"></textarea>
+              <span class="bbs-know-acts">
+                <button class="bbs-btn" type="button" @click="knowEditing = null">Hủy</button>
+                <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!knowEditing.text.trim()" @click="saveKnowEdit">Lưu</button>
+              </span>
+            </template>
+            <template v-else>
+              <span class="bbs-know-text">{{ k.text }}</span>
+              <span class="bbs-know-acts">
+                <button class="bbs-item-act" type="button" title="Sửa" @click="startKnowEdit(k)"><Icon name="edit" /></button>
+                <button class="bbs-item-act bbs-item-del" type="button" title="Xóa" @click="deleteKnow(k)"><Icon name="trash" /></button>
+              </span>
+            </template>
+          </li>
+        </ul>
+        <p v-else class="bbs-know-hint">Chưa có ghi chép: chuyện riêng của nhân vật chính mà cốt truyện chưa nói tới thì nhân vật này mặc định không biết. Những điều người quen cũ đã biết từ lâu có thể bổ sung thủ công bên dưới.</p>
+        <label class="bbs-modal-field">
+          <span class="bbs-modal-label">Thêm một mục</span>
+          <textarea
+            v-model="knowDraft"
+            v-autosize
+            class="bbs-input bbs-modal-textarea bbs-modal-autogrow"
+            rows="1"
+            :disabled="!hasLeaf"
+            :placeholder="hasLeaf ? 'Ví dụ: tin chắc nhân vật chính là thương nhân / nghi nhân vật chính đang giấu thân thế / không biết nhân vật chính là hoàng tử' : 'Cần có tóm tắt trước mới thêm thủ công được'"
+          ></textarea>
+        </label>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="closeKnow">Đóng</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" :disabled="!hasLeaf || !knowDraft.trim()" @click="addKnow">Thêm</button>
         </footer>
       </div>
     </ModalMask>
@@ -989,8 +1155,8 @@ function confirmRemove() {
   flex-direction: column;
   gap: 4px;
 }
-/* 头行:名字 + 一枚状态标(随行/所在地)+ 操作区。名字占自然宽,状态标吃剩余宽并截断,
-   操作区固定不被挤。身份不在这行——长身份单独成段,不再挤乱头行。 */
+/* 头行:名字 + 性别/年龄 + 操作区。只放定长内容——所在地、身份这类变长文本一律下沉到
+   下方字段表,否则它们会吃光行宽、把名字挤成一两个字。 */
 .bbs-npc-head {
   display: flex;
   align-items: center;
@@ -1021,25 +1187,6 @@ function confirmRemove() {
   align-items: center;
   gap: 2px;
   margin-left: auto;
-}
-.bbs-npc-flag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--bbs-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.bbs-npc-flag.is-follow {
-  color: var(--bbs-accent);
-  flex-shrink: 0;
-}
-.bbs-npc-flag.is-nowhere {
-  font-style: italic;
-  opacity: 0.7;
 }
 
 /* —— 字段表:身份/性格/外貌统一成「彩色类别标签 + 内容」的对齐行。
@@ -1113,7 +1260,48 @@ function confirmRemove() {
   color: var(--bbs-ink);
 }
 /* 人际(与其他角色):中性标签(档案层次要细节) */
-/* 外貌 / 所在:中性标签(沿用默认),作次要细节 */
+/* 外貌:中性标签(沿用默认),作次要细节 */
+/* 所在:青瓷描边——位置是「他现在在哪」,属即时层,但比着装/状态弱一档,故只染字不填底 */
+.bbs-npc-field.f-loc dt {
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--bbs-accent) 35%, transparent);
+  color: var(--bbs-accent);
+  /* 描边占 2px,减内距让这枚标签与其他填底标签仍同宽同高 */
+  padding: 0;
+}
+/* 随行中:所在内容点亮强调色,替代原头行那枚「随行」标 */
+.bbs-npc-field.f-loc dd.is-follow {
+  color: var(--bbs-accent);
+}
+/* 所在不明:虚化斜体,与「不在场」组的压暗基调一致 */
+.bbs-npc-field.f-loc dd.is-nowhere {
+  font-style: italic;
+  opacity: 0.7;
+}
+/* 了解:只预览最近两条、单行截断,条数钉在行尾不被截掉;整行点开看全部——让人知道记了什么,又不把卡片撑高 */
+.bbs-npc-field.f-know {
+  cursor: pointer;
+}
+.bbs-npc-field.f-know dd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.bbs-npc-know-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bbs-npc-know-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
+}
+.bbs-npc-field.f-know:hover .bbs-npc-know-text {
+  color: var(--bbs-accent);
+}
 
 /* 主要角色无状态时的占位提示:引导补录当前状态,避免空卡 */
 .bbs-npc-mainhint {
@@ -1171,6 +1359,49 @@ function confirmRemove() {
 .bbs-npc-star.active:hover {
   color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
+}
+/* 了解清单弹窗:条目行 = 正文 + 行尾操作;条目多时列表内滚动,添加框始终可见 */
+.bbs-know-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--bbs-ink-muted);
+}
+.bbs-know-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.bbs-know-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-know-row textarea {
+  flex: 1;
+  min-width: 0;
+}
+.bbs-know-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.bbs-know-acts {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 /* 主要角色卡的操作区常驻(置顶组无需 hover 才显,星标本身就是状态指示) */
 .bbs-npc.is-main .bbs-npc-acts {
@@ -1353,5 +1584,33 @@ function confirmRemove() {
 }
 .bbs-item-act.active {
   color: var(--bbs-accent);
+}
+
+/* ============ 窄屏:生活细节卡的重排 ============ */
+@media (max-width: 640px) {
+  /* 生活小档案:主题/时效标签与操作钮同占顶行,正文整行排在下方。
+     main 改 display:contents,让文本/标签直接参与卡片 flex 排序,无需改模板结构 */
+  .bbs-life {
+    flex-wrap: wrap;
+  }
+  .bbs-life-main {
+    display: contents;
+  }
+  .bbs-life-meta {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-top: 0;
+    align-self: center;
+  }
+  .bbs-life .bbs-npc-acts {
+    order: 2;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .bbs-life-text {
+    order: 3;
+    flex-basis: 100%;
+  }
 }
 </style>
