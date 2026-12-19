@@ -39,7 +39,7 @@
   align-items: center;
   justify-content: center;
   background: var(--bbs-overlay);
-  backdrop-filter: blur(3px);
+  /* 不用 backdrop-filter:全屏模糊每帧都要重绘 ST 的背景图层,打开/动画时明显掉帧 */
   padding: 24px;
 }
 
@@ -216,7 +216,7 @@
   justify-content: center;
   padding: 24px;
   background: var(--bbs-overlay);
-  backdrop-filter: blur(3px);
+  /* 不用 backdrop-filter:全屏模糊每帧都要重绘 ST 的背景图层,打开/动画时明显掉帧 */
 }
 
 .bbs-modal {

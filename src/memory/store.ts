@@ -52,7 +52,42 @@ function optText(v: unknown): string | undefined {
 }
 
 /** 重放 chat 得到 state/items/plans,原地写回;并刷新 derivedMeta */
+/**
+ * 派生输入的廉价指纹:聊天 id + 每楼的叶子 id/文本长度、隐藏/番外标记、正文长度与 swipe 位。
+ * 只做 O(n) 的数值累加,不重放 delta、不触发响应式更新;用于跳过「什么都没变」的重算。
+ */
+let lastDerivedSig = '';
+function derivedSignature(): string {
+  const ctx = getContext();
+  const chatId = ctx?.getCurrentChatId?.() ?? '';
+  const chat = chatId ? ctx?.chat ?? [] : [];
+  let h = 0;
+  const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
+  const mixStr = (s: string) => { for (let k = 0; k < s.length; k++) mix(s.charCodeAt(k)); };
+  for (let i = 0; i < chat.length; i++) {
+    const m = chat[i];
+    if (!m) { mix(-1); continue; }
+    const leaf = getLeaf(m);
+    if (leaf) {
+      mixStr(String(leaf.id ?? ''));
+      mix(JSON.stringify(leaf).length);
+    } else mix(0);
+    mix(m.is_system ? 1 : 2);
+    mix(m.extra?.bbs_omit ? 3 : 4);
+    mix(m.is_user ? 5 : 6);
+    mix(typeof m.mes === 'string' ? m.mes.length : 0);
+    mix(typeof m.swipe_id === 'number' ? m.swipe_id : -2);
+  }
+  return `${chatId}|${chat.length}|${h}`;
+}
+
+/** 仅在派生输入有变化时才重算(打开面板时用,避免每次打开都整表重放并让所有楼内面板重绘)。 */
+export function recomputeDerivedIfStale(): void {
+  if (derivedSignature() !== lastDerivedSig) recomputeDerived();
+}
+
 export function recomputeDerived(): void {
+  lastDerivedSig = derivedSignature();
   const ctx = getContext();
   // 欢迎页(未进入任何聊天)getCurrentChatId 为空,但 chat 里可能残留上次的 #0,
   // 不属于任何聊天的楼层不该被判为「未摘要」,故此时视作无 chat。

@@ -2,13 +2,13 @@
 import Icon from '@/components/Icon.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { addSummary, appendOpToLatestLeaf, deleteLeafAt, deleteSummary, deleteSummarySubtrees, editLeafAt, editPlan, editSummary, invalidateSummaryAncestors } from '@/memory/apply';
+import { addSummary, appendOpToLatestLeaf, deleteLeafAt, deleteSummary, deleteSummarySubtrees, editLeafAt, editPlan, editSummary, invalidateSummaryAncestors, resetAllSummaries } from '@/memory/apply';
 import { apiSettings } from '@/api/settings';
 import { batchBackfill, batchState, cancelBatchBackfill, engineState, floorBackfillState, isAiFloor, resummarizeNow, summarizeFloor, summarizeSelected, syncHiddenNow } from '@/memory/engine';
 import { estimateInjectionTokenBreakdown, refreshInjection, selectViewNodes, type ViewNode } from '@/memory/inject';
 import { compactTimeLabel, formatRange, splitTimeLabel } from '@/memory/timeTag';
 import { relativeTimeLabel, weekdayLabel } from '@/memory/timeRel';
-import { derivedMeta, memory, recomputeDerived } from '@/memory/store';
+import { derivedMeta, memory, recomputeDerived, recomputeDerivedIfStale } from '@/memory/store';
 import type { SceneFocus } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
@@ -18,7 +18,10 @@ import { SUMMARY_CTX, type SummaryRow } from './ctx';
 
 // 打开摘要页时强制重算一次派生:未摘要楼层等派生缓存只在特定事件刷新,
 // 边聊边攒的新 AI 楼可能没触发刷新,进页先对齐一次,避免列表漏楼。
-onMounted(() => recomputeDerived());
+// 只在有变化时重算,并推迟到窗口首帧画完之后,避免打开动画卡顿。
+onMounted(() => {
+  requestAnimationFrame(() => requestAnimationFrame(() => recomputeDerivedIfStale()));
+});
 
 // 切聊天:重置临时视图态(展开/搜索/选择),避免上个聊天的残留跨聊天带过来。
 const resetViewStates = () => {
@@ -666,6 +669,33 @@ const selectionDeleteSummary = computed(() => {
 });
 
 const deleteConfirmOpen = ref(false);
+
+/* —— 重置全部摘要:一键清空所有叶子与非导入总结,隐藏楼层随之恢复,便于按新档位从头重摘 —— */
+const resetConfirmOpen = ref(false);
+const resetting = ref(false);
+function openResetConfirm() {
+  if (!rootNodes.value.length || resetting.value || engineState.running || batchState.running) return;
+  resetConfirmOpen.value = true;
+}
+async function runResetAll() {
+  resetConfirmOpen.value = false;
+  if (resetting.value || engineState.running || batchState.running) return;
+  resetting.value = true;
+  try {
+    const result = resetAllSummaries();
+    refreshInjection();
+    await syncHiddenNow(true);
+    if (selectMode.value) exitSelectMode();
+    toast(
+      result.leaves || result.summaries
+        ? `Đã đặt lại: xóa ${result.leaves} tóm tắt, ${result.summaries} tổng kết. Có thể bấm「Bổ sung hàng loạt」để tóm tắt lại từ đầu.`
+        : 'Không có tóm tắt nào để đặt lại',
+      result.leaves || result.summaries ? 'success' : 'warning',
+    );
+  } finally {
+    resetting.value = false;
+  }
+}
 const deleting = ref(false);
 function openDeleteConfirm() {
   if (!selectionSummary.value.count || deleting.value || merging.value || engineState.running) return;
@@ -1000,6 +1030,19 @@ provide(SUMMARY_CTX, {
           <Icon name="download" />
           <span class="bbs-btn-label">Nhập tổng kết cũ</span>
         </button>
+        <!-- 重置全部摘要:清空所有叶子与非导入总结,隐藏楼层恢复,之后可批量补摘从头重来 -->
+        <button
+          v-if="!selectMode"
+          class="bbs-btn bbs-btn-sm bbs-btn-danger"
+          type="button"
+          :disabled="!rootNodes.length || resetting || engineState.running || batchState.running"
+          title="Xóa toàn bộ tóm tắt và tổng kết để tóm tắt lại từ đầu"
+          @click="openResetConfirm"
+        >
+          <span v-if="resetting" class="bbs-pending-spin"></span>
+          <Icon v-else name="trash" />
+          <span class="bbs-btn-label">Đặt lại tất cả</span>
+        </button>
         <button
           v-if="!selectMode"
           class="bbs-btn bbs-btn-sm bbs-resummary-btn"
@@ -1072,6 +1115,18 @@ provide(SUMMARY_CTX, {
         </button>
       </div>
     </div>
+
+    <!-- 重置全部摘要确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="resetConfirmOpen"
+      title="Đặt lại toàn bộ tóm tắt"
+      confirmText="Đặt lại"
+      tone="danger"
+      @confirm="runResetAll"
+    >
+      Sẽ xóa toàn bộ tóm tắt và tổng kết của cuộc trò chuyện này (tổng kết cũ đã nhập thủ công được giữ lại). Các tầng đã bị ẩn sẽ hiện lại để tóm tắt lại từ đầu.
+      Lưu ý: vật phẩm, nhân vật (kể cả thiện cảm, danh sách hiểu biết, chỉnh sửa tay), kế hoạch/huyền niệm và hồ sơ đời sống đều được dựng từ các tóm tắt, nên cũng bị xóa theo. 「Bổ sung hàng loạt」 chỉ viết lại nội dung tóm tắt; muốn dựng lại các dữ liệu đó thì tóm tắt từng tầng. Không thể hoàn tác. Tiếp tục?
+    </ConfirmDialog>
 
     <!-- 批量补摘确认弹窗 -->
     <ConfirmDialog

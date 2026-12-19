@@ -2538,6 +2538,35 @@ export function deleteSummarySubtrees(rootIds: string[]): DeleteSummarySubtreesR
 }
 
 /**
+ * 重置全部摘要:删掉聊天里所有楼层的叶子摘要(连同其 delta)与全部非导入的总结节点。
+ * 导入的旧总结(用户手贴)保留,需要时另行删除。物品/NPC/计划等派生状态随叶子一并清空并重算。
+ * 返回删除的叶子数与总结数;调用方负责刷新注入与隐藏状态。
+ */
+export function resetAllSummaries(): { leaves: number; summaries: number } {
+  const chat = getContext()?.chat;
+  let leaves = 0;
+  if (chat) {
+    for (const message of chat) {
+      if (!getLeaf(message)) continue;
+      delete (message.extra as Record<string, unknown>).bbs_leaf;
+      leaves++;
+    }
+  }
+  const before = memory.summaries.length;
+  memory.summaries = memory.summaries.filter(summary => summary.imported);
+  const summaries = before - memory.summaries.length;
+  if (leaves > 0) recomputeDerived();
+  pruneBrokenComps();
+  if (summaries > 0) saveMemory();
+  if (leaves > 0) {
+    scheduleLeafFlush();
+    invalidateRecallCache();
+    scheduleVectorIndex();
+  }
+  return { leaves, summaries };
+}
+
+/**
  * 删除递归包含某个子节点的全部祖先压缩节点。
  *
  * 叶子重新生成时会保留原 id,因此 pruneBrokenComps 无法识别上层总结文本已经过时。
