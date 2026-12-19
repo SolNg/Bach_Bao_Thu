@@ -4,8 +4,9 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import BbsSelect from '@/components/BbsSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { fetchModels, testChannel } from '@/api/client';
-import { apiSettings, newChannel, resolveVectorModel, sanitizeTagName, type ApiChannel, type Verbosity } from '@/api/settings';
+import { currentPresetAvailable, fetchModels, listStPresetNames, testChannel } from '@/api/client';
+import { apiSettings, newChannel, resolveVectorModel, sanitizeTagName, type ApiChannel, type PresetMode, type Verbosity } from '@/api/settings';
+import { resolvePresetSelection } from '@/memory/presetMode';
 import { getContext } from '@/st/context';
 import {
   JAILBREAK_PROMPT,
@@ -62,6 +63,55 @@ const channelOptions = computed(() => [
   ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || 'Kênh chưa đặt tên' })),
 ]);
 
+/* —— 提示词组装方式:独立组装 / 借 ST 预设(需酒馆助手)。偏好挂在「API」上而非任务上:
+   主 API 一份,各副渠道各一份,经共享存储与柏宝绘同步(两边设的是同一份)。 —— */
+const PRESET_MODE_OPTIONS: { value: PresetMode; label: string }[] = [
+  { value: 'independent', label: 'Tự ghép prompt' },
+  { value: 'current-preset', label: 'Dùng preset ST hiện tại' },
+  { value: 'named-preset', label: 'Dùng preset chỉ định' },
+];
+/** 有任一任务跟随主 API 时才需要在外面露出主 API 的组装方式 */
+const anyTaskOnMainApi = computed(() => !apiSettings.assignments.summary || !apiSettings.assignments.resummary);
+const stPresetNames = ref<string[]>([]);
+const presetHelperMissing = ref(false);
+function refreshStPresetNames(): void {
+  presetHelperMissing.value = !currentPresetAvailable();
+  stPresetNames.value = listStPresetNames();
+  // 顺带清掉已被删除的指定预设(TH 读不到列表时不动,见 resolvePresetSelection)
+  const removed = new Set(
+    (['summary', 'resummary'] as const).map(task => resolvePresetSelection(task).removedPreset).filter(Boolean),
+  );
+  for (const name of removed) toast(`Preset chỉ định「${name}」không còn tồn tại, đã chuyển về Tự ghép prompt`, 'warning');
+}
+const mainPresetModeSel = computed<string>({
+  get: () => apiSettings.apiPresets.mainApi.mode,
+  set: v => {
+    const next = v as PresetMode;
+    apiSettings.apiPresets.mainApi = {
+      mode: next,
+      presetName: next === 'named-preset' ? apiSettings.apiPresets.mainApi.presetName : '',
+    };
+    if (next !== 'independent') refreshStPresetNames();
+  },
+});
+const mainPresetNameSel = computed<string>({
+  get: () => apiSettings.apiPresets.mainApi.presetName,
+  set: v => (apiSettings.apiPresets.mainApi = { mode: 'named-preset', presetName: v }),
+});
+function stPresetOptions(saved: string) {
+  const options = [
+    { value: '', label: stPresetNames.value.length ? 'Hãy chọn preset ST' : 'Không đọc được preset ST nào' },
+    ...stPresetNames.value.map(name => ({ value: name, label: name })),
+  ];
+  // 列表暂时读不到时仍显示已保存值;确认被删除时 resolvePresetSelection 已回退并清空它
+  if (saved && !stPresetNames.value.includes(saved)) options.push({ value: saved, label: saved });
+  return options;
+}
+const mainPresetOptions = computed(() => stPresetOptions(apiSettings.apiPresets.mainApi.presetName));
+onMounted(() => {
+  if (apiSettings.apiPresets.mainApi.mode !== 'independent') refreshStPresetNames();
+});
+
 /* —— 悬浮球自定义图标:选图 → 压缩上传到 ST 服务器 → 存路径串(跨设备同步) —— */
 const orbFileInput = ref<HTMLInputElement | null>(null);
 const orbUploading = ref(false);
@@ -100,6 +150,20 @@ function channelsOf(_scope: ChannelScope): ApiChannel[] {
 // 编辑用「草稿副本」:v-model 全改在草稿上,只有点「完成」才写回 apiSettings(避免每敲一字就触发存盘)。
 // 弹窗开关也以它为准:草稿存在 = 弹窗打开。
 const editingChannel = ref<ApiChannel | null>(null);
+// 该渠道的组装方式同样是草稿,「完成」时才写回共享的预设模式配置
+const editingPresetMode = ref<PresetMode>('independent');
+const editingPresetName = ref('');
+const editingPresetModeSel = computed<string>({
+  get: () => editingPresetMode.value,
+  set: v => {
+    const next = v as PresetMode;
+    editingPresetMode.value = next;
+    // 切到预设模式时思考强度回 auto(沿用预设里的),免得渠道原先的 high 等档位悄悄盖掉预设配置
+    if (next !== 'independent' && editingChannel.value) editingChannel.value.reasoningEffort = '';
+    if (next !== 'independent') refreshStPresetNames();
+  },
+});
+const editingPresetOptions = computed(() => stPresetOptions(editingPresetName.value));
 // 深拷贝渠道(纯数据,JSON 即可),切断与 apiSettings 真身的引用
 function cloneChannel(ch: ApiChannel): ApiChannel {
   return JSON.parse(JSON.stringify(ch)) as ApiChannel;
@@ -125,6 +189,8 @@ function addChannel(scope: ChannelScope = 'api') {
   editingScope.value = scope;
   editingId.value = null; // null = 新建,完成时 push
   editingChannel.value = newChannel(); // 草稿,尚未进 apiSettings
+  editingPresetMode.value = 'independent';
+  editingPresetName.value = '';
 }
 function openChannel(id: string, scope: ChannelScope = 'api') {
   const src = channelsOf(scope).find(c => c.id === id);
@@ -133,6 +199,11 @@ function openChannel(id: string, scope: ChannelScope = 'api') {
   editingScope.value = scope;
   editingId.value = id;
   editingChannel.value = cloneChannel(src); // 编辑草稿副本,不动真身
+  // 先刷新(可能清掉已删除的指定预设),再读入草稿
+  if (apiSettings.apiPresets.channels[id]) refreshStPresetNames();
+  const prefs = apiSettings.apiPresets.channels[id];
+  editingPresetMode.value = prefs?.mode ?? 'independent';
+  editingPresetName.value = prefs?.presetName ?? '';
 }
 /** 取消(× / 点遮罩):丢弃草稿,不写回 apiSettings(无论新建还是编辑,改动都作废)。 */
 function closeChannel() {
@@ -155,6 +226,14 @@ function confirmChannel() {
       else list.push(draft); // 编辑期间原渠道被删等异常 → 兜底为新增
     } else {
       list.push(draft);
+    }
+    if (editingPresetMode.value === 'independent') {
+      delete apiSettings.apiPresets.channels[draft.id];
+    } else {
+      apiSettings.apiPresets.channels[draft.id] = {
+        mode: editingPresetMode.value,
+        presetName: editingPresetMode.value === 'named-preset' ? editingPresetName.value : '',
+      };
     }
   }
   showKey.value = false;
@@ -182,6 +261,7 @@ function removeChannel(id: string) {
   if (scope === 'api') {
     if (apiSettings.assignments.summary === id) apiSettings.assignments.summary = '';
     if (apiSettings.assignments.resummary === id) apiSettings.assignments.resummary = '';
+    delete apiSettings.apiPresets.channels[id];
   }
 }
 
@@ -262,14 +342,14 @@ const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'resummary',
     label: 'Prompt tổng kết',
-    hint: 'Nén nhiều tóm tắt tầng thành một tổng kết L1 (tổng kết thường, cố định 300-500 chữ).',
+    hint: 'Nén nhiều tóm tắt tầng thành một tổng kết L1 (tổng kết thường, mặc định 500-800 từ ở mức Chi tiết).',
     builtin: RESUMMARY_PROMPT,
     macros: RESUMMARY_MACROS,
   },
   {
     key: 'resummary2',
     label: 'Prompt tổng kết cấp hai',
-    hint: 'Nén nhiều tổng kết thêm một tầng (L1+ → tầng cao hơn). Khoảng số chữ động: chi tiết là 40%–50% đầu vào, ngắn gọn là 30%–40%.',
+    hint: 'Nén nhiều tổng kết thêm một tầng (L1+ → tầng cao hơn). Khoảng số từ động: chi tiết là 40%–50% đầu vào, ngắn gọn là 30%–40%.',
     builtin: RESUMMARY2_PROMPT,
     macros: RESUMMARY2_MACROS,
   },
@@ -909,7 +989,27 @@ function exportPublicApiDocument() {
             <span class="bbs-field-label">Tổng kết dùng</span>
             <BbsSelect v-model="apiSettings.assignments.resummary" :options="channelOptions" class="bbs-assign-select" aria-label="Kênh dùng cho tổng kết" />
           </div>
+          <!-- 主 API 的组装方式跟在指派下面;副渠道的在各自编辑窗口里设 -->
+          <template v-if="anyTaskOnMainApi">
+            <div class="bbs-assign-row">
+              <span class="bbs-field-label">Prompt API chính</span>
+              <BbsSelect v-model="mainPresetModeSel" :options="PRESET_MODE_OPTIONS" class="bbs-assign-select" aria-label="Cách ghép prompt cho API chính" />
+            </div>
+            <div v-if="apiSettings.apiPresets.mainApi.mode === 'named-preset'" class="bbs-assign-row">
+              <span class="bbs-field-label">Preset chỉ định</span>
+              <BbsSelect v-model="mainPresetNameSel" :options="mainPresetOptions" class="bbs-assign-select" aria-label="Preset ST mà API chính dùng" />
+            </div>
+          </template>
         </div>
+        <p v-if="anyTaskOnMainApi && apiSettings.apiPresets.mainApi.mode !== 'independent'" class="bbs-field-hint">
+          Mượn preset của ST để ghép yêu cầu chỉnh lý ký ức (cần Tavern Helper; dùng chung thiết lập này với Bách Bảo Hội). Phá giới hạn, thẻ nhân vật, persona và World Info có sẵn trong preset vẫn có hiệu lực như thường; phá giới hạn và quy tắc loại trừ World Info của plugin này khi đó sẽ không dùng nữa.
+        </p>
+        <p
+          v-if="presetHelperMissing && anyTaskOnMainApi && apiSettings.apiPresets.mainApi.mode !== 'independent'"
+          class="bbs-field-hint bbs-text-danger"
+        >
+          Không phát hiện Tavern Helper, tóm tắt ở chế độ preset sẽ thất bại
+        </p>
         <p class="bbs-field-hint">Khuyên dùng DeepSeek hoặc Doubao, không khuyên dùng Gemini (lớp kiểm duyệt quá dày)</p>
 
         <hr class="bbs-rule" />
@@ -941,10 +1041,10 @@ function exportPublicApiDocument() {
         </label>
         <p class="bbs-field-hint">Bật lên thì tự động tóm tắt và ẩn các tầng cũ, đồng thời bật nhãn thời gian trong chính văn (mốc thời gian cốt truyện) và chặn khi tồn đọng (khi bỏ sót tóm tắt thì chặn gửi và nhắc bổ sung).</p>
         <div class="bbs-num-row">
-          <span class="bbs-field-label">Mức số chữ</span>
-          <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="Mức số chữ" />
+          <span class="bbs-field-label">Mức số từ</span>
+          <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="Mức số từ" />
         </div>
-        <p class="bbs-field-hint">Chỉnh số chữ mục tiêu của tóm tắt/tổng kết/tổng kết cấp hai chỉ bằng một nhấn. Chi tiết = đầy đủ thông tin (tóm tắt 150-300, tổng kết 300-500 chữ); Ngắn gọn = tiết kiệm token (tóm tắt 80-150, tổng kết 150-300 chữ). Chỉ ảnh hưởng tới prompt có sẵn, không ảnh hưởng mẫu tùy chỉnh.</p>
+        <p class="bbs-field-hint">Chỉnh số từ mục tiêu của tóm tắt/tổng kết/tổng kết cấp hai chỉ bằng một nhấn. Chi tiết = đầy đủ thông tin (tóm tắt 300-500 từ, tối đa 600; tổng kết 500-800 từ); Ngắn gọn = tiết kiệm token (tóm tắt 150-250 từ, tối đa 300; tổng kết 300-500 từ). Chỉ ảnh hưởng tới prompt có sẵn, không ảnh hưởng mẫu tùy chỉnh.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Số tin nhắn AI gần nhất giữ lại</span>
           <input v-model.number="apiSettings.keepRecent" class="bbs-input bbs-num" type="number" min="0" />
@@ -981,15 +1081,15 @@ function exportPublicApiDocument() {
         </label>
         <p class="bbs-field-hint">Khi yêu cầu tóm tắt/tổng kết thất bại (báo lỗi hoặc nội dung trả về không phân tích được) thì thử lại thêm tối đa mấy lần; 0 là không thử lại. Mặc định 1.</p>
         <label class="bbs-num-row">
-          <span class="bbs-field-label">Bổ sung hàng loạt · số chữ mỗi lô</span>
+          <span class="bbs-field-label">Bổ sung hàng loạt · số ký tự mỗi lô</span>
           <input v-model.number="apiSettings.batchMaxChars" class="bbs-input bbs-num" type="number" min="500" step="500" />
         </label>
-        <p class="bbs-field-hint">Khi bổ sung tóm tắt hàng loạt, mỗi yêu cầu gom tối đa bấy nhiêu chữ chính văn (sau khi làm sạch) thì cắt sang lô mới. Càng lớn càng tiết kiệm token và càng nhanh, nhưng lớn quá thì AI mất tập trung, chất lượng giảm. Mặc định 30000.</p>
+        <p class="bbs-field-hint">Khi bổ sung tóm tắt hàng loạt, mỗi yêu cầu gom tối đa bấy nhiêu ký tự chính văn (sau khi làm sạch) thì cắt sang lô mới. Càng lớn càng tiết kiệm token và càng nhanh, nhưng lớn quá thì AI mất tập trung, chất lượng giảm. Mặc định 30000.</p>
         <label class="bbs-num-row">
           <span class="bbs-field-label">Bổ sung hàng loạt · số tầng tối đa mỗi lô</span>
           <input v-model.number="apiSettings.batchMaxFloors" class="bbs-input bbs-num" type="number" min="1" />
         </label>
-        <p class="bbs-field-hint">Khi số chữ chưa chạm ngưỡng mà số tầng đã tới mức này thì vẫn cắt lô, coi như phương án dự phòng. Mặc định 10.</p>
+        <p class="bbs-field-hint">Khi số ký tự chưa chạm ngưỡng mà số tầng đã tới mức này thì vẫn cắt lô, coi như phương án dự phòng. Mặc định 10.</p>
       </Collapsible>
 
       <!-- 注入设置 -->
@@ -1764,7 +1864,13 @@ function exportPublicApiDocument() {
             />
           </div>
         </div>
-        <span class="bbs-field-hint">Không biết chọn cường độ suy nghĩ nào thì chọn auto; dòng DeepSeek khuyên dùng max</span>
+        <span class="bbs-field-hint">
+          {{
+            editingPresetMode === 'independent'
+              ? 'Không biết chọn cường độ suy nghĩ nào thì chọn auto; dòng DeepSeek khuyên dùng max'
+              : 'Ở chế độ preset, chọn auto sẽ dùng cường độ suy nghĩ có trong preset đã chọn; cũng có thể tự chọn mức để ghi đè'
+          }}
+        </span>
         <label class="bbs-switch-row">
           <span class="bbs-modal-label">Truyền theo luồng</span>
           <input v-model="editingChannel.stream" type="checkbox" class="bbs-checkbox" />
@@ -1779,6 +1885,22 @@ function exportPublicApiDocument() {
           />
           <span class="bbs-field-hint">Các tham số này sẽ bị xóa khỏi thân yêu cầu trước khi gửi, dùng để tránh lỗi ở những endpoint tương thích không chấp nhận tham số đó. Cách nhau bằng dấu phẩy, để trống thì không loại trừ gì.</span>
         </label>
+        <div class="bbs-assign">
+          <div class="bbs-assign-row">
+            <span class="bbs-modal-label">Ghép prompt</span>
+            <BbsSelect v-model="editingPresetModeSel" :options="PRESET_MODE_OPTIONS" class="bbs-assign-select" aria-label="Cách ghép prompt của kênh này" />
+          </div>
+          <div v-if="editingPresetMode === 'named-preset'" class="bbs-assign-row">
+            <span class="bbs-modal-label">Preset chỉ định</span>
+            <BbsSelect v-model="editingPresetName" :options="editingPresetOptions" class="bbs-assign-select" aria-label="Preset ST mà kênh này dùng" />
+          </div>
+        </div>
+        <span v-if="editingPresetMode !== 'independent'" class="bbs-field-hint">
+          Mượn preset của ST để ghép yêu cầu, gửi qua kênh này (cần Tavern Helper; dùng chung thiết lập này với Bách Bảo Hội).
+        </span>
+        <span v-if="editingPresetMode !== 'independent' && presetHelperMissing" class="bbs-field-hint bbs-text-danger">
+          Không phát hiện Tavern Helper, tóm tắt ở chế độ preset sẽ thất bại
+        </span>
         <p v-if="testing[editingChannel.id]" class="bbs-channel-test">{{ testing[editingChannel.id] }}</p>
 
         <footer class="bbs-modal-foot">
@@ -2164,6 +2286,9 @@ function exportPublicApiDocument() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.bbs-field-hint.bbs-text-danger {
+  color: var(--bbs-danger);
 }
 /* 指派下拉:占右半区(渠道名可能长,给足宽度再截断),小一号字与其它设置行一致。
    带上父级选择器是为了压过 BbsSelect 根节点自带的 width:100%——两者同特异度时靠

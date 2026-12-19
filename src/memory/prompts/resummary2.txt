@@ -31,9 +31,9 @@ Trước hết chọn thay đổi then chốt, giới hạn còn hiệu lực v�
 Cuối cùng quay lại đầu vào đối chiếu từng điều: trước và sau khi gộp có còn gắn với đúng đối tượng gốc và giới hạn không. Ý nghĩa chưa chắc chắn thì giữ giới hạn, không vì muốn trôi chảy mà thêm giải thích.
 
 【Ngân sách dung lượng】
-- summary không được vượt quá {{target_max}} chữ; {{target_min}} chữ chỉ là mục tiêu tham khảo khi thông tin đủ đầy, không phải mức sàn bắt buộc phải đạt.
-- Nếu các sự thật quan trọng đã diễn đạt trọn vẹn thì thà ngắn hơn {{target_min}} chữ, chứ không được dùng hành động lặp lại, quá trình thường ngày, tu từ hay phân tích chủ quan để lấp cho đủ dung lượng.
-- Số chữ mục tiêu chỉ tính bản thân chuỗi summary, không tính phần vỏ JSON.
+- summary không được vượt quá {{target_max}} từ; {{target_min}} từ chỉ là mục tiêu tham khảo khi thông tin đủ đầy, không phải mức sàn bắt buộc phải đạt.
+- Nếu các sự thật quan trọng đã diễn đạt trọn vẹn thì thà ngắn hơn {{target_min}} từ, chứ không được dùng hành động lặp lại, quá trình thường ngày, tu từ hay phân tích chủ quan để lấp cho đủ dung lượng.
+- Số từ mục tiêu chỉ tính bản thân chuỗi summary, không tính phần vỏ JSON.
 
 ═══ 【Luật sắt về ngôn ngữ thời gian trong tóm tắt】(cách viết thời gian trong summary và các phần kể bằng chữ, bắt buộc) ═══
 - Khi có mốc thời gian đáng tin cậy, quy đổi “ngày mai/tối qua”… thành ngày cố định; không được xóa mất thời gian rõ ràng đã có.

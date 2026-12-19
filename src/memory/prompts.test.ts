@@ -133,10 +133,11 @@ describe('new built-in prompts', () => {
     for (const verbosity of ['detailed', 'concise'] as const) {
       apiSettings.verbosity = verbosity;
       const prompt = combined(buildSummaryPrompt(args));
-      expect(prompt).toContain(verbosity === 'detailed' ? '150-300' : '80-150');
-      expect(prompt).toContain(verbosity === 'detailed' ? '360' : '180');
+      expect(prompt).toContain(verbosity === 'detailed' ? '300-500' : '150-250');
+      expect(prompt).toContain(verbosity === 'detailed' ? 'tối đa 600 từ' : 'tối đa 300 từ');
     }
     expect(SUMMARY_MACROS.map(m => m.token)).toContain('{{summary_max_chars}}');
+    expect(SUMMARY_MACROS.map(m => m.token)).toContain('{{summary_max_words}}');
     // 字数区间容易被当成任务去凑;「宁可明显短于上限」故意不恢复,免得底层摘要越写越薄
     expect(buildSummaryPrompt(args).system).toContain('Không có nhiệm vụ dung lượng tối thiểu');
   });

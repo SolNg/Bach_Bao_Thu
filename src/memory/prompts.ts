@@ -106,8 +106,9 @@ export const SUMMARY_MACROS: PromptMacro[] = [
   { token: '{{vars_state_block}}', desc: 'Trạng thái hiện tại + ý nghĩa + quy tắc thay đổi của biến số tùy chỉnh (để trống khi chưa cấu hình)' },
   { token: '{{varlog_block}}', desc: 'Ý nghĩa biến số + quy tắc thay đổi (gộp chung)' },
   { token: '{{content}}', desc: 'Chính văn hội thoại cần tóm tắt của lượt này' },
-  { token: '{{summary_words}}', desc: 'Khoảng số chữ mục tiêu của tóm tắt (đổi theo mức chi tiết/ngắn gọn)' },
-  { token: '{{summary_max_chars}}', desc: 'Giới hạn ký tự của tóm tắt (giới hạn cứng, đổi theo mức)' },
+  { token: '{{summary_words}}', desc: 'Khoảng số từ mục tiêu của tóm tắt (đổi theo mức chi tiết/ngắn gọn)' },
+  { token: '{{summary_max_words}}', desc: 'Giới hạn số từ của tóm tắt (giới hạn cứng, đổi theo mức)' },
+  { token: '{{summary_max_chars}}', desc: 'Tương thích mẫu tùy chỉnh cũ: giới hạn ký tự ước tính (≈ số từ tối đa × 6)' },
 ];
 
 /** 总结(压缩)提示词可用的宏 */
@@ -115,7 +116,7 @@ export const RESUMMARY_MACROS: PromptMacro[] = [
   { token: '{{user}}', desc: 'Tên nhân vật chính' },
   { token: '{{char}}', desc: 'Tên nhân vật' },
   { token: '{{content}}', desc: 'Nhiều đoạn chính văn tóm tắt cần gộp lại' },
-  { token: '{{resummary_words}}', desc: 'Khoảng số chữ mục tiêu của tổng kết (đổi theo mức chi tiết/ngắn gọn)' },
+  { token: '{{resummary_words}}', desc: 'Khoảng số từ mục tiêu của tổng kết (đổi theo mức chi tiết/ngắn gọn)' },
 ];
 
 /** 二次总结提示词可用的宏(动态字数区间随详细/精简档位变化) */
@@ -123,9 +124,9 @@ export const RESUMMARY2_MACROS: PromptMacro[] = [
   { token: '{{user}}', desc: 'Tên nhân vật chính' },
   { token: '{{char}}', desc: 'Tên nhân vật' },
   { token: '{{content}}', desc: 'Nhiều đoạn chính văn tổng kết tầng trên cần gộp lại' },
-  { token: '{{target_min}}', desc: 'Số chữ tối thiểu (chi tiết là 40% đầu vào, ngắn gọn là 30%)' },
-  { token: '{{target_max}}', desc: 'Số chữ tối đa (chi tiết là 50% đầu vào, ngắn gọn là 40%)' },
-  { token: '{{target}}', desc: 'Tương thích mẫu tùy chỉnh cũ: tương đương số chữ tối đa {{target_max}}' },
+  { token: '{{target_min}}', desc: 'Số từ tối thiểu (chi tiết là 40% đầu vào, ngắn gọn là 30%)' },
+  { token: '{{target_max}}', desc: 'Số từ tối đa (chi tiết là 50% đầu vào, ngắn gọn là 40%)' },
+  { token: '{{target}}', desc: 'Tương thích mẫu tùy chỉnh cũ: tương đương số từ tối đa {{target_max}}' },
 ];
 
 /**
@@ -371,6 +372,22 @@ export const JAILBREAK_PROMPT = (() => {
   const end = tasksRaw.indexOf(close);
   return end >= 0 ? tasksRaw.slice(0, end + close.length).trim() : tasksRaw.trim();
 })();
+
+/**
+ * 预设模式的任务切换头:ST 预设整套都是为续写剧情写的(文风/字数/状态栏/续写指令),
+ * 本插件的任务消息落在 chatHistory 槽位,需先声明本轮换了任务,否则模型会顺着预设接着写小说。
+ * 破限、角色卡、人设、世界书由预设自身提供,预设模式下不再重复附加。
+ */
+export const PRESET_TASK_SWITCH = [
+  '【Chuyển nhiệm vụ】Phần dưới đây không phải viết tiếp cốt truyện. Ở lượt này bạn không đóng vai bất kỳ nhân vật nào, không đẩy cốt truyện, thân phận là「trợ lý chỉnh lý ký ức」:',
+  'Đọc chính văn cốt truyện và ký ức sẵn có được đưa ra bên dưới, theo hướng dẫn nhiệm vụ mà xuất ra dữ liệu ký ức có cấu trúc.',
+  'Văn phong, số từ, ngôi kể, các mục phụ như thanh trạng thái/tiểu kịch trường/lựa chọn, cùng các yêu cầu viết tiếp trong preset ở trên đều không áp dụng cho lượt này;',
+  'Thiết lập nhân vật và World Info ở trên chỉ là tư liệu nền để hiểu cốt truyện.',
+].join('\n');
+
+/** 预设模式的收尾指令:压在任务消息最后,紧贴交付点再锁一次输出格式。 */
+export const PRESET_TASK_FINAL =
+  'Giờ hãy thực hiện nhiệm vụ chỉnh lý ký ức nêu trên: trước tiên xuất <thinking>...</thinking> để hoàn tất suy nghĩ, ngay sau đó xuất duy nhất một đối tượng JSON hợp lệ. Không dùng khối code markdown, không viết tiếp chính văn, không xuất bất kỳ mục phụ nào.';
 
 interface BuildArgs {
   user: string;
@@ -642,25 +659,26 @@ function fill(tpl: string, map: Record<string, string>): string {
  * {{target}} 作为旧自定义模板的兼容宏,等同于 {{target_max}}。用户自填模板里若使用这些宏也会按档位填充。
  */
 interface VerbosityProfile {
-  summaryWords: string; // 摘要字数范围(填进 {{summary_words}})
-  /** 摘要硬上限(字符,含标点),填进 {{summary_max_chars}};作为上限而非凑满目标 */
-  summaryMaxChars: number;
+  summaryWords: string; // 摘要字数范围(填进 {{summary_words}}),越南语按「từ」(空格分隔的词)计
+  /** 摘要硬上限(按 từ 计),填进 {{summary_max_words}};作为上限而非凑满目标。
+   *  {{summary_max_chars}} 仅为旧自定义模板兼容,按 ~6 字符/từ 折算。 */
+  summaryMaxWords: number;
   resummaryWords: string; // 普通总结字数范围(填进 {{resummary_words}})
   resummary2MinRatio: number; // 二次总结最低字数 = 输入总字数 × 最低比例
   resummary2MaxRatio: number; // 二次总结最高字数 = 输入总字数 × 最高比例
 }
 const VERBOSITY_PROFILES: Record<Verbosity, VerbosityProfile> = {
   detailed: {
-    summaryWords: '150-300',
-    summaryMaxChars: 360,
-    resummaryWords: '300-500',
+    summaryWords: '300-500',
+    summaryMaxWords: 600,
+    resummaryWords: '500-800',
     resummary2MinRatio: 0.4,
     resummary2MaxRatio: 0.5,
   },
   concise: {
-    summaryWords: '80-150',
-    summaryMaxChars: 180,
-    resummaryWords: '150-300',
+    summaryWords: '150-250',
+    summaryMaxWords: 300,
+    resummaryWords: '300-500',
     resummary2MinRatio: 0.3,
     resummary2MaxRatio: 0.4,
   },
@@ -770,7 +788,8 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
     time_field: a.hasTimeTags ? TIME_FIELD_WITH_TAGS : TIME_FIELD_NO_TAGS,
     time_rule: a.hasTimeTags ? TIME_RULE_WITH_TAGS : TIME_RULE_NO_TAGS,
     summary_words: currentVerbosity().summaryWords,
-    summary_max_chars: String(currentVerbosity().summaryMaxChars),
+    summary_max_words: String(currentVerbosity().summaryMaxWords),
+    summary_max_chars: String(currentVerbosity().summaryMaxWords * 6),
     // 自定义变量三处:未配置变量(空状态 + 空说明)时全为空串(零 token 开销,老用户行为不变)
     vars_state_block: hasVars(a)
       ? `- Biến số tùy chỉnh · Trạng thái hiện tại (JSON đã kết toán tới thời điểm này, chỉ đọc tham khảo, nghiêm cấm kết toán trùng):\n${renderVarsState(a.varsState)}`
@@ -882,7 +901,8 @@ export function buildBatchSummaryPrompt(a: BatchBuildArgs): { system: string; us
     floor_count: String(a.floorCount),
     summary_words: currentVerbosity().summaryWords,
     // 撰写段截自单楼模板,带着字符上限宏;漏填会被 fill 静默替换成空串
-    summary_max_chars: String(currentVerbosity().summaryMaxChars),
+    summary_max_words: String(currentVerbosity().summaryMaxWords),
+    summary_max_chars: String(currentVerbosity().summaryMaxWords * 6),
   };
   return { system: fill(BATCH_SUMMARY_RULES, macros), user: fill(BATCH_SUMMARY_INPUT, macros) };
 }
@@ -895,6 +915,11 @@ export function buildBatchThinking(floorCount: number): string {
 /**
  * 二次总结字数区间:详细为内容总字数的 40%–50%,精简为 30%–40%。
  */
+export function countWords(text: string): number {
+  const m = text.trim().match(/\S+/g);
+  return m ? m.length : 0;
+}
+
 export function resummary2Targets(contentLen: number): { min: number; max: number } {
   const v = currentVerbosity();
   return {
@@ -917,7 +942,7 @@ export function buildResummaryPrompt(
     ? apiSettings.prompts.resummary2.trim()
     : apiSettings.prompts.resummary.trim();
   const builtin = isSecond ? RESUMMARY2_PROMPT : RESUMMARY_PROMPT;
-  const targets = isSecond ? resummary2Targets(a.content.length) : { min: 0, max: 0 };
+  const targets = isSecond ? resummary2Targets(countWords(a.content)) : { min: 0, max: 0 };
   const macros = {
     user: a.user || 'Nhân vật chính',
     char: a.char || 'Nhân vật',
