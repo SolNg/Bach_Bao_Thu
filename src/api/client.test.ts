@@ -122,3 +122,39 @@ describe('visible compression audit transport', () => {
     expect(messages).toHaveLength(3);
   });
 });
+
+describe('allowHooks: cho script/extension khác can thiệp', () => {
+  const setup = () => {
+    const emit = vi.fn(async (event: string, data: any) => {
+      if (event === 'chat_completion_prompt_ready') data.chat.push({ role: 'system', content: 'chèn' });
+      else data.top_p = 0.5;
+    });
+    vi.spyOn(context, 'getContext').mockReturnValue({
+      eventSource: { on: vi.fn(), emit }, eventTypes: {}, getRequestHeaders: () => ({}),
+    } as unknown as STContext);
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })));
+    vi.stubGlobal('fetch', fetchMock);
+    return { emit, sent: (i: number) => JSON.parse(fetchMock.mock.calls[i][1].body as string) };
+  };
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('lets listeners edit the request without polluting retries', async () => {
+    const { sent } = setup();
+    const msgs = [{ role: 'user' as const, content: 'hi' }];
+    await requestCompletion(channel, msgs, { allowHooks: true });
+    await requestCompletion(channel, msgs, { allowHooks: true });
+    for (const i of [0, 1]) {
+      expect(sent(i).messages.map((m: any) => m.content)).toEqual(['hi', 'chèn']);
+      expect(sent(i).top_p).toBe(0.5);
+      expect(sent(i).tool_choice).toBeUndefined();
+    }
+    expect(msgs).toHaveLength(1);
+  });
+
+  it('stays isolated by default', async () => {
+    const { emit, sent } = setup();
+    await requestCompletion(channel, [{ role: 'user', content: 'hi' }]);
+    expect(emit).not.toHaveBeenCalled();
+    expect(sent(0).tool_choice).toBe('none');
+  });
+});

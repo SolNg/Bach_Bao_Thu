@@ -556,6 +556,8 @@ export function openingPendingFloor(chat: STMessage[]): number {
  *  3) ST 会 await 本拦截器(script.js runGenerationInterceptors),故 await 能真正阻塞生成;
  *     且拦截器在 prompt 组装之前跑,摘要落盘后,后续组装阶段的注入自然带上新数据。
  * 跟随「自动摘要」开关:关了则一并不拦。
+ * 「积压拦截」开关(backlogBlockEnabled)关闭时:有洞也绝不中止/等待,只提示并在后台补;
+ * 未摘楼层不会被隐藏,原文照发,不会丢剧情。
  */
 export async function handleGenerationIntercept(
   type: string | undefined,
@@ -596,6 +598,15 @@ export async function handleGenerationIntercept(
   if (holes.length < 1) {
     // 确保最新稳定 AI 楼已进入后台摘要;只有聊天末尾实际是 AI 时才跳过正在改写的末楼。
     // 通常事件监听器已经启动了它,busy 守卫会自动去重;这里是时序兜底。
+    void maybeSummarizePrevAi(skipLastAi);
+    return false;
+  }
+
+  // 用户关了积压拦截:不中止、不等待,后台补摘后直接放行。
+  if (!apiSettings.backlogBlockEnabled) {
+    if (holes.length > 1) {
+      toast(`Còn ${holes.length} tầng cũ chưa tóm tắt, đang bổ sung dần ở nền`, 'info');
+    }
     void maybeSummarizePrevAi(skipLastAi);
     return false;
   }
@@ -777,9 +788,10 @@ export async function setFloorOmit(floor: number, on: boolean): Promise<void> {
  * 而非「上一条」——否则前面有失败楼(洞)时,新楼会越过它先摘,导致倒序(计划漏删等)。
  *  - 发消息:可摘范围 = 直到最后一条 AI 楼。skipLastAi=false。
  *  - 翻页/重新生成:末尾 AI 正在被改写,排除它,范围 = 直到之前那条 AI。skipLastAi=true。
- * 若存在多个旧洞,不自动消耗额度:直接早退,交给拦截器提示用户选择逐楼或批量补摘。
+ * 若存在多个旧洞且开着积压拦截,不自动消耗额度:直接早退,交给拦截器提示用户选择逐楼或批量补摘。
  * 只有正常的最新楼、或唯一旧洞会自动处理。唯一旧洞补完后,拦截器会另启最新稳定楼的
  * 单次后台摘要,恢复「摘要与正文生成并行」的正常节奏。
+ * 关闭积压拦截时没有人会拦下用户去补,故每轮最多顺序补两楼(最早优先),让积压逐步清空。
  */
 export async function maybeSummarizePrevAi(
   skipLastAi: boolean,
@@ -794,7 +806,7 @@ export async function maybeSummarizePrevAi(
   if (chat.length === 0) return;
 
   const holes = holesExceptLast(chat);
-  if (holes.length > 1) {
+  if (holes.length > 1 && apiSettings.backlogBlockEnabled) {
     console.log('[Bách Bảo Thư] Có nhiều lỗ hổng tóm tắt, dừng bổ sung tự động, để người dùng xử lý tay:', holes);
     return;
   }
@@ -832,7 +844,14 @@ export async function maybeSummarizePrevAi(
     return;
   }
 
+  const chatId = ctx.getCurrentChatId?.();
   await runSummary(target);
+  // 无拦截模式的追赶:上一楼成功才再补一楼;期间切了聊天或引擎被占用则停
+  // (ST 切聊天时复用同一个 chat 数组,只能比 chatId)
+  if (!apiSettings.backlogBlockEnabled && !busy && getContext()?.getCurrentChatId?.() === chatId && leafValid(chat[target])) {
+    const next = pendingAiFloors(chat).find(f => f <= ceiling);
+    if (next !== undefined) await runSummary(next);
+  }
   await afterSummaryHideAndInject(chat);
 }
 
@@ -1005,14 +1024,14 @@ function resolveSender(task: TaskType): Sender | { error: string } {
     const apiLabel = channel ? `Kênh 「${channel.name}」 (${channel.model})` : 'API chính (đang dùng ở giao diện chính)';
     const presetLabel = presetName === undefined ? 'preset ST hiện tại' : `preset ST「${presetName}」`;
     return {
-      send: (messages, opts) => requestViaPreset(messages, { ...opts, presetName, channel }),
+      send: (messages, opts) => requestViaPreset(messages, { ...opts, presetName, channel, allowHooks: apiSettings.externalHooksEnabled }),
       label: `${apiLabel} · ${presetLabel}`,
       preset: true,
     };
   }
   if (channel) {
     return {
-      send: messages => requestCompletion(channel, messages),
+      send: messages => requestCompletion(channel, messages, { allowHooks: apiSettings.externalHooksEnabled }),
       label: `Kênh 「${channel.name}」 (${channel.model})`,
       preset: false,
     };

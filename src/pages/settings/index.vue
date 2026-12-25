@@ -1039,7 +1039,17 @@ function exportPublicApiDocument() {
           <span class="bbs-field-label">Bật tự động tóm tắt</span>
           <input v-model="apiSettings.autoSummaryEnabled" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">Bật lên thì tự động tóm tắt và ẩn các tầng cũ, đồng thời bật nhãn thời gian trong chính văn (mốc thời gian cốt truyện) và chặn khi tồn đọng (khi bỏ sót tóm tắt thì chặn gửi và nhắc bổ sung).</p>
+        <p class="bbs-field-hint">Bật lên thì tự động tóm tắt và ẩn các tầng cũ, đồng thời bật nhãn thời gian trong chính văn (mốc thời gian cốt truyện).</p>
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">Chặn gửi khi còn tầng chưa tóm tắt</span>
+          <input v-model="apiSettings.backlogBlockEnabled" type="checkbox" class="bbs-checkbox" :disabled="!apiSettings.autoSummaryEnabled" />
+        </label>
+        <p class="bbs-field-hint">Tắt (mặc định): vẫn chat bình thường, các tầng bỏ sót được bổ sung dần ở nền, mỗi lượt tối đa 2 tầng; tầng chưa tóm tắt vẫn gửi nguyên văn. Bật: phải bổ sung đủ tóm tắt mới gửi tiếp được, dữ liệu vật phẩm/kế hoạch luôn khớp cốt truyện hơn.</p>
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">Cho script/extension khác can thiệp yêu cầu tóm tắt</span>
+          <input v-model="apiSettings.externalHooksEnabled" type="checkbox" class="bbs-checkbox" />
+        </label>
+        <p class="bbs-field-hint">Bật nếu bạn dùng script chèn prompt hoặc chống cắt/chống chặn và muốn nó tác động cả lên tóm tắt, tổng kết như với chính văn. Nếu bật lên mà tóm tắt bị lỗi JSON, chậm hẳn hoặc trả về rỗng thì tắt đi.</p>
         <div class="bbs-num-row">
           <span class="bbs-field-label">Mức số từ</span>
           <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="Mức số từ" />

@@ -160,6 +160,43 @@ describe('opening generation interception', () => {
   });
 });
 
+describe('backlog blocking switch', () => {
+  afterEach(() => { settings.apiSettings.backlogBlockEnabled = false; });
+  const backlog = () => [message(true), message(), message(true), message(), message(true), message(), message(true)];
+
+  it('off: never aborts, catches up two floors per turn, oldest first', async () => {
+    const chat = backlog();
+    useChat(chat);
+    const abort = vi.fn();
+    expect(await handleGenerationIntercept('normal', abort)).toBe(false);
+    expect(abort).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(chat[3].extra?.bbs_leaf).toBeTruthy());
+    expect(chat[1].extra?.bbs_leaf).toBeTruthy();
+    expect(chat[5].extra?.bbs_leaf).toBeFalsy();
+    expect(client.requestViaMainApi).toHaveBeenCalledTimes(2);
+  });
+
+  it('off: a failing API does not block sending', async () => {
+    const chat = backlog();
+    useChat(chat);
+    vi.mocked(client.requestViaMainApi).mockRejectedValue(new Error('down'));
+    const abort = vi.fn();
+    expect(await handleGenerationIntercept('normal', abort)).toBe(false);
+    await currentSummaryPromise();
+    expect(abort).not.toHaveBeenCalled();
+    expect(chat[1].extra?.bbs_leaf).toBeFalsy();
+  });
+
+  it('on: aborts when several floors are missing', async () => {
+    settings.apiSettings.backlogBlockEnabled = true;
+    useChat(backlog());
+    const abort = vi.fn();
+    expect(await handleGenerationIntercept('normal', abort)).toBe(true);
+    expect(abort).toHaveBeenCalledWith(true);
+    expect(client.requestViaMainApi).not.toHaveBeenCalled();
+  });
+});
+
 describe('summary request roles', () => {
   const originalPrompts = { ...settings.apiSettings.prompts };
   const originalBatch = {

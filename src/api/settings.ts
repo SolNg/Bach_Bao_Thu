@@ -216,8 +216,12 @@ export interface ApiSettings {
   assignments: Record<TaskType, string>;
   /** API 预设模式(镜像共享存储,与柏宝绘共用) */
   apiPresets: SharedApiPresetSettings;
-  /** 自动摘要开关。开启即一并启用:自动隐藏、正文时间标签、积压拦截(不再各自独立开关)。 */
+  /** 自动摘要开关。开启即一并启用:自动隐藏、正文时间标签。 */
   autoSummaryEnabled: boolean;
+  /** 积压拦截(默认关):开启时,前面有漏摘楼层就中止正文生成并插提示楼;关闭则只提示、后台慢慢补。 */
+  backlogBlockEnabled: boolean;
+  /** 允许第三方脚本/扩展改写摘要请求(默认关):不再声明 tool_choice:'none',并像主聊天一样发 ST 提示词事件。 */
+  externalHooksEnabled: boolean;
   /**
    * 仅摘要模式。继续分析、保存结构化状态,但不向主模型注入当前状态,
    * 也不再把物品/变量变动旁注写回正文。已有正文旁注不主动清理。
@@ -404,6 +408,8 @@ function defaults(): ApiSettings {
     assignments: { summary: '', resummary: '' },
     apiPresets: apiPresetsDefaults(),
     autoSummaryEnabled: true,
+    backlogBlockEnabled: false,
+    externalHooksEnabled: false,
     summaryOnlyMode: false,
     injection: { sceneFocus: true, lifeDetails: true, protagonist: true, npcs: true, npcAffinity: true, items: true, scenes: true, knowledge: true },
     keepRecent: 3,
@@ -663,6 +669,8 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.assignments = src.assignments;
   target.apiPresets = src.apiPresets;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
+  target.backlogBlockEnabled = src.backlogBlockEnabled === true;
+  target.externalHooksEnabled = src.externalHooksEnabled === true;
   target.summaryOnlyMode = src.summaryOnlyMode;
   target.injection = src.injection;
   target.keepRecent = src.keepRecent;

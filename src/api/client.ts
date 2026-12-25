@@ -45,6 +45,8 @@ function alternateUrl(url: string): string {
 
 export interface RequestOptions {
   signal?: AbortSignal;
+  /** 允许第三方脚本/扩展改写本次请求(见 emitPromptHooks) */
+  allowHooks?: boolean;
 }
 
 function validTimeoutSec(value: unknown): number {
@@ -137,6 +139,7 @@ export function buildRequestBody(
   messages: ChatMsg[],
   reverseProxy: string,
   stream: boolean,
+  allowHooks = false,
 ): Record<string, unknown> {
   const effort = channel.reasoningEffort?.trim() ?? '';
   const common = {
@@ -145,8 +148,8 @@ export function buildRequestBody(
     temperature: channel.temperature ?? 1.0,
     max_tokens: channel.maxTokens ?? 65535,
     stream,
-    // 不用工具:见函数头注释,防第三方 fetch 拦截器把摘要改写成工具调用
-    tool_choice: 'none',
+    // 不用工具:见函数头注释,防第三方 fetch 拦截器把摘要改写成工具调用;用户允许脚本介入时不声明
+    ...(allowHooks ? {} : { tool_choice: 'none' }),
     // 静默:不影响主对话状态
     presence_penalty: 0,
     frequency_penalty: 0,
@@ -177,6 +180,26 @@ export function buildRequestBody(
   return body;
 }
 
+/**
+ * 像主聊天那样发 ST 的提示词事件,让只监听事件的脚本/扩展也能改写摘要请求(监听器就地修改 body)。
+ * 消息先逐条拷贝:失败重试会复用同一份 messages,不拷贝则脚本注入的内容会越叠越多。
+ */
+async function emitPromptHooks(body: Record<string, unknown>, messages: ChatMsg[]): Promise<void> {
+  const ctx = getContext();
+  const es = ctx?.eventSource;
+  if (!es?.emit) return;
+  const promptReady = ctx?.eventTypes?.CHAT_COMPLETION_PROMPT_READY ?? 'chat_completion_prompt_ready';
+  const settingsReady = ctx?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY ?? 'chat_completion_settings_ready';
+  const eventData = { chat: messages.map(m => ({ ...m })), dryRun: false };
+  try {
+    await es.emit(promptReady, eventData);
+    body.messages = eventData.chat;
+    await es.emit(settingsReady, body);
+  } catch (e) {
+    console.warn('[Bách Bảo Thư] Script/extension khác bị lỗi khi can thiệp yêu cầu tóm tắt (đã bỏ qua)', e);
+  }
+}
+
 async function requestCompletionAtUrl(
   channel: ApiChannel,
   messages: ChatMsg[],
@@ -188,7 +211,8 @@ async function requestCompletionAtUrl(
   if (!channel.url || !channel.model) throw new ApiError('Kênh API phụ chưa cấu hình đầy đủ (thiếu url hoặc model)');
 
   const stream = channel.stream ?? false;
-  const body = buildRequestBody(channel, messages, reverseProxy, stream);
+  const body = buildRequestBody(channel, messages, reverseProxy, stream, opts.allowHooks);
+  if (opts.allowHooks) await emitPromptHooks(body, messages);
 
   const timeoutSec = validTimeoutSec(channel.timeoutSec);
   return withTimeout(timeoutSec, opts.signal, 'Yêu cầu API phụ', async signal => {
@@ -1058,7 +1082,7 @@ export async function requestViaPreset(messages: ChatMsg[], opts: PresetRequestO
     }
     // 与独立模式 buildRequestBody 同口径:无 tools 时声明 tool_choice:'none',防第三方 fetch 拦截器劫持
     const hasTools = Array.isArray(data.tools) && data.tools.length > 0;
-    if (!hasTools && data.tool_choice === undefined) {
+    if (!opts.allowHooks && !hasTools && data.tool_choice === undefined) {
       data.tool_choice = 'none';
     }
   };
