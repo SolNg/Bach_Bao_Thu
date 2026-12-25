@@ -314,6 +314,11 @@ describe('batch and compression prompts', () => {
 });
 
 describe('jailbreak, briefing and query rewrite', () => {
+  it('keeps the marker third-party scripts use to recognise query rewrite requests', () => {
+    expect(QUERY_REWRITE_SYSTEM).toMatch(/vector database/i);
+    expect(QUERY_REWRITE_SYSTEM).toMatch(/query rewrite/i);
+  });
+
   it('replaces the old override with the bare NVWA core (no task note)', () => {
     expect(JAILBREAK_PROMPT).toContain('<nvwa_standalone_core>');
     expect(JAILBREAK_PROMPT).toContain('<nvwa_adult_content>');

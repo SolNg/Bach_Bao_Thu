@@ -1035,7 +1035,10 @@ export const QUERY_REWRITE_MACROS: PromptMacro[] = [
  * 查询重写系统提示词(复刻 Horae,用户已优化版)。
  * 让小模型把「最近剧情 + 状态」重写成 INTENT + 多条检索 Q,供向量召回多路检索 + RRF 融合。
  */
-export const QUERY_REWRITE_SYSTEM = `Bạn là bộ hoạch định ngữ cảnh trong bối cảnh nhập vai viết tiếp.
+// 首行英文标记勿译勿删:TwinTail 等脚本原本靠中文原句识别本请求并放行,译成越南语后会被误认成摘要请求、
+// 套上「<thinking> + JSON」工具壳,破坏 INTENT/Q 行格式。
+export const QUERY_REWRITE_SYSTEM = `[Vector database query rewrite]
+Bạn là bộ hoạch định ngữ cảnh trong bối cảnh nhập vai viết tiếp.
 
 Bối cảnh:
 Người dùng đang nhập vai hội thoại với AI. Các tin nhắn assistant trong lịch sử hội thoại là lời hồi đáp của AI khi hóa thân thành nhân vật. Tin nhắn của người dùng là hành vi, lời thoại hoặc chỉ thị của nhân vật do người dùng nhập vai (như "tiếp tục", "đẩy cốt truyện").
